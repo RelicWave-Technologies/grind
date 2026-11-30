@@ -8,9 +8,7 @@ import {
   type MemberReportScreenshot,
 } from '@grind/types';
 import {
-  DEFAULT_HALF_DAY_LATE_AFTER_MINUTE,
   DEFAULT_LATE_GRACE_MINUTES,
-  instantForLocalMinute,
   bucketByDay,
   containsInstant,
   emptyDayBucket,
@@ -168,8 +166,6 @@ export function buildMemberReportDays(input: {
   shiftAssignments: ReportShiftAssignment[];
   /** Company grace after the shift start (leave policy). Defaults to 30. */
   lateGraceMinutes?: number;
-  /** First-half leave day: late after this minute of the day (leave policy). Defaults to 14:00. */
-  halfDayLateAfterMinute?: number;
   activityRoleTitle?: RoleTitle | null;
   iconFor?: IconResolver;
   /** Working Calendar lookup, supplied by the route that loaded it. */
@@ -321,8 +317,8 @@ export function buildMemberReportDays(input: {
       punchInMinute: punch?.inMinute ?? null,
       punchOutMinute: punch?.outMinute ?? null,
       // One late rule everywhere: the door punch-in after the shift assigned
-      // for this date plus the company grace — on a first-half leave day,
-      // after the afternoon time — for a STANDARD person only. With the
+      // for this date plus the company grace — never on leave, a half day
+      // included — for a STANDARD person only. With the
       // attendance rules on, Late is what the rules counted, so the Start
       // column and the month sheet agree day for day.
       shiftStatus: shiftStatusFor({
@@ -330,11 +326,6 @@ export function buildMemberReportDays(input: {
         punchInMs: punchInMs(punch, date, input.range.tz),
         countedMs: bucket.counted,
         graceMinutes: grace,
-        halfDayLateAfterMs: instantForLocalMinute(
-          date,
-          input.halfDayLateAfterMinute ?? DEFAULT_HALF_DAY_LATE_AFTER_MINUTE,
-          input.range.tz,
-        ),
         status: dayStatus,
         mode: input.attendanceModeFor?.(input.userId),
         late: input.lateFor && date >= input.lateFor.from

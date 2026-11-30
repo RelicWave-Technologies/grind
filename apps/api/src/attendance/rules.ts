@@ -25,8 +25,8 @@ import type { MonthPerformanceCode } from '../reports/monthPerformance';
  *   3. Working from home without an approved WFH request is leave.
  *   4. Absent without an approved leave application is leave without approval.
  *   5. Punching in at the door after the shift start plus the grace period is
- *      a late arrival — on a first-half leave day, after the afternoon time
- *      (14:00 by default), no grace. A few a month are allowed; each one after
+ *      a late arrival — never on a half-day leave day, whichever half. A few a
+ *      month are allowed; each one after
  *      that is half a day of leave. A day another rule already charged (a short
  *      day, say) is that rule's one cut, and is not counted as a late arrival
  *      at all — it does not use up one of the free ones either.
@@ -254,10 +254,9 @@ export function judgeSandwich(input: {
  * Was this arrival late, for the rules' count?
  *
  * The one company definition from `@grind/core`: the door punch-in after the
- * start of the shift assigned for that date plus the policy grace; on a
- * first-half leave day, after the policy's afternoon time with no grace. Never
- * without a punch-in, never on a holiday, a weekly off, full-day or
- * second-half leave, and only for a STANDARD person — REMOTE and EXEMPT people
+ * start of the shift assigned for that date plus the policy grace. Never
+ * without a punch-in, never on a holiday, a weekly off or any leave (a half
+ * day of it included), and only for a STANDARD person — REMOTE and EXEMPT people
  * are never counted late. Nor on an approved WFH day: the person was not
  * expected at the door, so a punch that day (dropping by in the evening) is
  * not an arrival.
@@ -271,15 +270,12 @@ export function isLateArrival(input: {
   punchInMs: number | null;
   shiftStartMs: number | null;
   graceMinutes: number;
-  /** First-half leave day: late after this instant (the policy's afternoon time), no grace. */
-  halfDayLateAfterMs: number | null;
 }): boolean {
   if (input.wfhApproved) return false;
   return isLate({
     punchInMs: input.punchInMs,
     shiftStartMs: input.shiftStartMs,
     graceMinutes: input.graceMinutes,
-    halfDayLateAfterMs: input.halfDayLateAfterMs,
     status: input.status,
     mode: input.mode,
   });

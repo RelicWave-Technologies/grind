@@ -288,30 +288,24 @@ describe('late rule', () => {
     expect(shiftStatusFor({ shiftStartMs, punchInMs: lateStart, countedMs: H, mode: 'STANDARD' })).toBe('late');
   });
 
-  it('on first-half leave is late only after the afternoon time, with no grace', () => {
-    const afternoon = instantForLocalMinute('2026-07-10', 14 * 60, 'Asia/Kolkata')!;
-    expect(new Date(afternoon).toISOString()).toBe('2026-07-10T08:30:00.000Z'); // 14:00 IST
-    const firstHalf = (kind: string, punchInMs: number, after: number | null = afternoon) => isLate({
+  it('is never late on a half-day leave day, whichever half', () => {
+    const halfDay = (kind: string, portion: string, punchInMs: number) => isLate({
       punchInMs,
       shiftStartMs,
       graceMinutes: 30,
-      halfDayLateAfterMs: after,
-      status: { kind, portion: 'FIRST_HALF' } as never,
+      status: { kind, portion } as never,
     });
-    expect(firstHalf('PAID_LEAVE', afternoon)).toBe(false);
-    expect(firstHalf('PAID_LEAVE', afternoon + MIN)).toBe(true);
-    expect(firstHalf('UNPAID_LEAVE', afternoon + H)).toBe(true);
-    // Past the shift start plus grace, but before the afternoon: on time.
-    expect(firstHalf('PAID_LEAVE', shiftStartMs + 3 * H)).toBe(false);
-    // Without an afternoon time the day is not judged.
-    expect(firstHalf('PAID_LEAVE', afternoon + H, null)).toBe(false);
+    for (const portion of ['FIRST_HALF', 'SECOND_HALF']) {
+      expect(halfDay('PAID_LEAVE', portion, shiftStartMs + 5 * H)).toBe(false);
+      expect(halfDay('UNPAID_LEAVE', portion, shiftStartMs + 5 * H)).toBe(false);
+    }
+    // The Start column agrees: a late punch on a half-day leave day is not Late.
     expect(shiftStatusFor({
       shiftStartMs,
-      punchInMs: afternoon + MIN,
+      punchInMs: shiftStartMs + 5 * H,
       countedMs: H,
-      halfDayLateAfterMs: afternoon,
       status: { kind: 'PAID_LEAVE', portion: 'FIRST_HALF', expectedFraction: 0.5 },
-    })).toBe('late');
+    })).toBe('on_time');
   });
 
   it('labels the day the same way the rule does', () => {
@@ -346,7 +340,7 @@ describe('late rule', () => {
     const tz = 'Asia/Kolkata';
     const clock = (minute: number) => instantForLocalMinute(date, minute, tz)!;
     const start = clock(9 * 60);
-    const base = { shiftStartMs: start, graceMinutes: 30, halfDayLateAfterMs: clock(14 * 60), mode: 'STANDARD' as const };
+    const base = { shiftStartMs: start, graceMinutes: 30, mode: 'STANDARD' as const };
     const working = { kind: 'WORKING', portion: null, expectedFraction: 1 } as const;
 
     expect(isLate({ ...base, status: working, punchInMs: clock(9 * 60 + 20) })).toBe(false);
@@ -356,10 +350,9 @@ describe('late rule', () => {
     // No punch-in, tracked from 10:30: not late.
     expect(isLate({ ...base, status: working, punchInMs: null })).toBe(false);
     expect(shiftStatusFor({ ...base, status: working, punchInMs: null, countedMs: 6 * H })).toBe('on_time');
-    // First-half leave: the afternoon time, no grace.
+    // A half-day leave day is never late, however late the punch.
     const firstHalf = { kind: 'PAID_LEAVE', portion: 'FIRST_HALF', expectedFraction: 0.5 } as const;
-    expect(isLate({ ...base, status: firstHalf, punchInMs: clock(14 * 60 + 10) })).toBe(true);
-    expect(isLate({ ...base, status: firstHalf, punchInMs: clock(13 * 60 + 55) })).toBe(false);
+    expect(isLate({ ...base, status: firstHalf, punchInMs: clock(14 * 60 + 10) })).toBe(false);
     // REMOTE and EXEMPT people are never late, whatever the door says.
     expect(isLate({ ...base, status: working, mode: 'REMOTE', punchInMs: clock(11 * 60) })).toBe(false);
     expect(isLate({ ...base, status: working, mode: 'EXEMPT', punchInMs: clock(11 * 60) })).toBe(false);

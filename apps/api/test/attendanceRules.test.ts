@@ -571,7 +571,7 @@ describe('attendance rules — late arrivals', () => {
   // so a punch-in after it is late — no grace — and Start reads Late on the
   // same day the sheet counts it. Tracked work starts at 14:20 both days: the
   // door decides.
-  it('on a first-half leave day counts a punch-in after 14:00 as late, with no grace', async () => {
+  it('never counts a half-day leave day late, however late the punch', async () => {
     const s = await seed();
     for (const [date, punchIn] of [['2026-09-01', '13:55'], ['2026-09-02', '14:10']] as const) {
       await prisma.leaveRequest.create({
@@ -592,7 +592,7 @@ describe('attendance rules — late arrivals', () => {
 
     const { day } = await september(s);
     expect(day('2026-09-01').late).toBeNull();
-    expect(day('2026-09-02').late).toBe(1);
+    expect(day('2026-09-02').late).toBeNull();
 
     const params = new URLSearchParams({ userId: s.member.id, from: '2026-09-01', to: '2026-09-02', tz: 'Asia/Kolkata' });
     const res = await request(app)
@@ -602,7 +602,7 @@ describe('attendance rules — late arrivals', () => {
     const status = (res.body.member.days as Array<{ date: string; shiftStatus: string }>).map((d) => [d.date, d.shiftStatus]);
     expect(status).toEqual([
       ['2026-09-01', 'on_time'],
-      ['2026-09-02', 'late'],
+      ['2026-09-02', 'on_time'],
     ]);
   });
 
@@ -661,7 +661,7 @@ describe('attendance rules — late arrivals', () => {
     expect((await september(s)).day('2026-09-02').late).toBeNull();
   });
 
-  it('is never late on a holiday or before 14:00 on first-half leave; late by the door, not the tracker', async () => {
+  it('is never late on a holiday or a half-day leave day; late by the door, not the tracker', async () => {
     const s = await seed();
     await prisma.companyHoliday.create({ data: { workspaceId: s.ws.id, date: new Date('2026-09-01T00:00:00Z'), name: 'Holiday' } });
     await work(s.member.id, '2026-09-01', 8, '11:00');

@@ -204,7 +204,6 @@ async function loadPerson(actor: TicketActor, openId: string): Promise<{ person:
             halfDayMinMinutes: policy.halfDayMinMinutes,
             lateGraceMinutes: policy.lateGraceMinutes,
             lateAllowedPerMonth: policy.lateAllowedPerMonth,
-            halfDayLateAfterMinute: policy.halfDayLateAfterMinute,
             wfhRequiresApproval: policy.wfhRequiresApproval,
           }
         : null,

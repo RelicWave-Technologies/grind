@@ -127,7 +127,6 @@ reportsRouter.get('/me', async (req, res, next) => {
         screenshots: data.screenshots,
         shiftAssignments: data.shiftAssignments,
         lateGraceMinutes: rules.policy.lateGraceMinutes,
-        halfDayLateAfterMinute: rules.policy.halfDayLateAfterMinute,
         invalidations: data.invalidations,
         activityRoleTitle: data.activityRoleTitle,
         iconFor,
@@ -220,7 +219,6 @@ reportsRouter.get('/team/summary', requireCapability('reports.team.read'), async
         screenshots: [],
         shiftAssignments: data.shiftAssignments,
         lateGraceMinutes: rules.policy.lateGraceMinutes,
-        halfDayLateAfterMinute: rules.policy.halfDayLateAfterMinute,
         invalidations: data.invalidations,
       }));
     }
@@ -291,7 +289,6 @@ reportsRouter.get('/team/member', requireCapability('reports.team.read'), async 
       screenshots: data.screenshots,
       shiftAssignments: data.shiftAssignments,
       lateGraceMinutes: rules.policy.lateGraceMinutes,
-      halfDayLateAfterMinute: rules.policy.halfDayLateAfterMinute,
       invalidations: data.invalidations,
       activityRoleTitle: target.user.activityRoleTitle,
       iconFor,

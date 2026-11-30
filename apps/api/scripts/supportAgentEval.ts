@@ -182,7 +182,7 @@ async function personFor(u: { id: string; name: string }): Promise<{ person: Sup
       name: u.name, role: 'member', team: 'Technical', shift: 'General: Mon–Fri 09:30–18:30', timezone: TZ, today: dateContext(TZ).label,
       policy: {
         attendanceRulesFrom: p.attendanceRulesFrom, fullDayMinMinutes: p.fullDayMinMinutes, halfDayMinMinutes: p.halfDayMinMinutes,
-        lateGraceMinutes: p.lateGraceMinutes, lateAllowedPerMonth: p.lateAllowedPerMonth, halfDayLateAfterMinute: p.halfDayLateAfterMinute, wfhRequiresApproval: p.wfhRequiresApproval,
+        lateGraceMinutes: p.lateGraceMinutes, lateAllowedPerMonth: p.lateAllowedPerMonth, wfhRequiresApproval: p.wfhRequiresApproval,
       },
     },
   };

@@ -1,5 +1,4 @@
 import { prisma } from '@grind/db';
-import { instantForLocalMinute } from '@grind/core';
 import {
   addDays,
   dateKeyInTimeZone,
@@ -40,7 +39,6 @@ export interface AttendanceRuleContext {
   policy: AttendanceRulePolicy & {
     lateAllowedPerMonth: number;
     lateGraceMinutes: number;
-    halfDayLateAfterMinute: number;
     /** Earlier minimums; `fullDayMinMinutes` / `halfDayMinMinutes` are today's. */
     minimumsHistory: AttendanceMinimumsEra[];
     /** First date the sandwich rule judges, or null when it is off. */
@@ -101,7 +99,6 @@ export async function loadAttendanceRuleContext(input: {
     wfhRequiresApproval: leavePolicy.wfhRequiresApproval,
     lateAllowedPerMonth: leavePolicy.lateAllowedPerMonth,
     lateGraceMinutes: leavePolicy.lateGraceMinutes,
-    halfDayLateAfterMinute: leavePolicy.halfDayLateAfterMinute,
   };
   // Late arrivals are counted per calendar month, so the count for a day in the
   // middle of the range needs every day since its month began.
@@ -234,8 +231,8 @@ export async function loadAttendanceRuleContext(input: {
   };
 
   // Late arrivals, numbered within each month in date order: the door punch-in
-  // against the shift assigned for that date, one grace for everyone (on a
-  // first-half leave day, the policy's afternoon time instead).
+  // against the shift assigned for that date, one grace for everyone. A
+  // half-day leave day is never late.
   const facts = shiftAssignments === null
     ? null
     : dayFactsFrom(shiftAssignments, {
@@ -275,7 +272,6 @@ export async function loadAttendanceRuleContext(input: {
         punchInMs: day.punchInMs,
         shiftStartMs: day.shift?.startMs ?? null,
         graceMinutes: policy.lateGraceMinutes,
-        halfDayLateAfterMs: instantForLocalMinute(date, policy.halfDayLateAfterMinute, input.tz),
       });
       if (late) {
         count += 1;

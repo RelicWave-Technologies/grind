@@ -14,7 +14,6 @@ import {
   EARLY_LOGOUT_HALF_DAY_MINUTES,
   IDLE_THRESHOLD_OPTIONS,
   SCREENSHOT_INTERVAL_OPTIONS,
-  minToHhmm,
 } from '@grind/types';
 import { api } from '../lib/api';
 import { adminLeavePolicyQuery, monitoringAuditsQuery, workspacePolicyQuery } from '../lib/queries';
@@ -271,7 +270,7 @@ export function PolicyScreen() {
                 <PolicyRule
                   label="Late allowed"
                   value={`${leaveQ.data.lateAllowedPerMonth} / month`}
-                  hint={`Then ½ day each · ${leaveQ.data.lateGraceMinutes}m grace · half-day after ${minToHhmm(leaveQ.data.halfDayLateAfterMinute)}`}
+                  hint={`Then ½ day each · ${leaveQ.data.lateGraceMinutes}m grace · never on a half day`}
                 />
                 <PolicyRule label="Charged to" value="Balance" hint="LWP once it runs out" />
               </div>
@@ -632,8 +631,6 @@ function AttendanceRulesModal({
   const late = Number.parseInt(lateAllowed, 10);
   const [graceText, setGraceText] = useState(String(policy.lateGraceMinutes));
   const grace = Number.parseInt(graceText, 10);
-  const [halfLateText, setHalfLateText] = useState(minToHhmm(policy.halfDayLateAfterMinute));
-  const halfLate = clockMinutes(halfLateText);
 
   const full = Number.parseInt(fullDay, 10);
   const half = Number.parseInt(halfDay, 10);
@@ -643,8 +640,7 @@ function AttendanceRulesModal({
     Number.isFinite(full) && Number.isFinite(half) && half >= 0 && full <= 1440 && half <= full &&
     minimumsFromValid &&
     Number.isFinite(late) && late >= 0 && late <= 31 &&
-    Number.isFinite(grace) && grace >= 0 && grace <= 240 &&
-    halfLate !== null;
+    Number.isFinite(grace) && grace >= 0 && grace <= 240;
 
   function submit() {
     onSave({
@@ -656,7 +652,6 @@ function AttendanceRulesModal({
       wfhRequiresApproval: wfh,
       lateAllowedPerMonth: late,
       lateGraceMinutes: grace,
-      halfDayLateAfterMinute: halfLate,
     });
   }
 
@@ -706,9 +701,6 @@ function AttendanceRulesModal({
               </Field>
               <Field label="Late grace" hint="Minutes a punch-in may run past shift start, for everyone.">
                 <Input className="pol-input-mono" value={graceText} onChange={(e) => setGraceText(e.target.value)} inputMode="numeric" />
-              </Field>
-              <Field label="Late on half-day leave" hint="First-half leave: punching in after this time is late. No grace.">
-                <Input className="pol-input-mono" type="time" value={halfLateText} onChange={(e) => setHalfLateText(e.target.value)} />
               </Field>
             </div>
           </section>
@@ -827,11 +819,3 @@ function PolicyIcon({ children }: { children: ReactNode }) {
   return <span className="pol-icon" aria-hidden>{children}</span>;
 }
 
-/** "14:00" → 840; null when it is not a time. */
-function clockMinutes(text: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/u.exec(text.trim());
-  if (!m) return null;
-  const h = Number.parseInt(m[1]!, 10);
-  const min = Number.parseInt(m[2]!, 10);
-  return h < 24 && min < 60 ? h * 60 + min : null;
-}

@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { ATTENDANCE_RULE_DEFAULTS, EARLY_LOGOUT_FULL_DAY_MINUTES, EARLY_LOGOUT_HALF_DAY_MINUTES, minToHhmm } from '@grind/types';
+import { EARLY_LOGOUT_FULL_DAY_MINUTES, EARLY_LOGOUT_HALF_DAY_MINUTES, minToHhmm } from '@grind/types';
 import {
   monthPerformanceGridRows,
   monthPerformanceLeavePairs,
@@ -422,9 +422,8 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
         'late 3',
         `The 3rd late arrival this month — punched in more than ${settings.lateGrace} min after shift start. ` +
           `The first ${settings.lateAllowed} are free; each one after is a half day. ` +
-          `On a first-half leave day, late means punching in after ` +
-          `${minToHhmm(settings.halfDayLateAfter ?? ATTENDANCE_RULE_DEFAULTS.halfDayLateAfterMinute)}, no grace. ` +
-          `A day already cut for short hours is not counted as late — one cut a day`,
+          `A half-day leave day is never late, and a day already cut for short hours is not counted as ` +
+          `late — one cut a day`,
       ],
       [
         'early out',

@@ -257,9 +257,8 @@ describe('late arrivals', () => {
   // people never. First-half leave is late after the afternoon time (14:00),
   // no grace; second-half leave is not checked.
   const shiftStartMs = Date.parse('2026-09-01T03:30:00Z'); // 09:00 IST
-  const afternoonMs = Date.parse('2026-09-01T08:30:00Z'); // 14:00 IST
   const at = (minutesAfterStart: number) => shiftStartMs + minutesAfterStart * 60_000;
-  const base = { status: WORKING, mode: 'STANDARD' as const, shiftStartMs, graceMinutes: 30, halfDayLateAfterMs: afternoonMs };
+  const base = { status: WORKING, mode: 'STANDARD' as const, shiftStartMs, graceMinutes: 30 };
 
   it('is late only past the start plus the grace', () => {
     expect(isLateArrival({ ...base, punchInMs: at(30) })).toBe(false);
@@ -271,13 +270,10 @@ describe('late arrivals', () => {
     expect(isLateArrival({ ...base, punchInMs: null })).toBe(false);
   });
 
-  it('on a first-half leave day is late only after 14:00, with no grace', () => {
-    expect(isLateArrival({ ...base, status: HALF_PAID, punchInMs: afternoonMs })).toBe(false);
-    expect(isLateArrival({ ...base, status: HALF_PAID, punchInMs: afternoonMs + 60_000 })).toBe(true);
-    expect(isLateArrival({ ...base, status: status('UNPAID_LEAVE', 0.5, 'FIRST_HALF'), punchInMs: at(6 * 60) })).toBe(true);
-    // Hours past the shift start, still before the afternoon: on time.
+  it('never counts a first-half leave day late, however late the punch', () => {
     expect(isLateArrival({ ...base, status: HALF_PAID, punchInMs: at(240) })).toBe(false);
-    expect(isLateArrival({ ...base, status: HALF_PAID, mode: 'EXEMPT', punchInMs: at(6 * 60) })).toBe(false);
+    expect(isLateArrival({ ...base, status: HALF_PAID, punchInMs: at(6 * 60) })).toBe(false);
+    expect(isLateArrival({ ...base, status: status('UNPAID_LEAVE', 0.5, 'FIRST_HALF'), punchInMs: at(6 * 60) })).toBe(false);
   });
 
   it('never counts a remote person late, nor a second-half leave day', () => {

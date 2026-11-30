@@ -73,7 +73,6 @@ export interface PersonContext {
     halfDayMinMinutes: number;
     lateGraceMinutes: number;
     lateAllowedPerMonth: number;
-    halfDayLateAfterMinute: number;
     wfhRequiresApproval: boolean;
   } | null;
 }
@@ -100,7 +99,7 @@ export function personBlock(c: PersonContext): string {
       `attendance rules apply from: ${p.attendanceRulesFrom ?? 'not switched on'}`,
       `full day minimum: ${hm(p.fullDayMinMinutes)} counted time`,
       `half day minimum: ${hm(p.halfDayMinMinutes)} counted time`,
-      `late after: shift start + ${p.lateGraceMinutes} min grace; on a first-half leave day, after ${String(Math.floor(p.halfDayLateAfterMinute / 60)).padStart(2, '0')}:${String(p.halfDayLateAfterMinute % 60).padStart(2, '0')}`,
+      `late after: shift start + ${p.lateGraceMinutes} min grace; never late on a half-day leave day (either half), on full-day leave, or on a day already cut for short hours`,
       `late marks allowed per month: ${p.lateAllowedPerMonth} (each later one costs half a day of leave)`,
       `work from home needs an approved request: ${p.wfhRequiresApproval ? 'yes' : 'no'}`,
     );

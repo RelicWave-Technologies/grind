@@ -114,7 +114,7 @@ export const ATTENDANCE_RULE_DEFAULTS = {
   lateAllowedPerMonth: 4,
   /** Minutes after the shift start that still count as on time. */
   lateGraceMinutes: 30,
-  /** On a first-half leave day, a punch-in after 14:00 is late — no grace. */
+  /** Unused since 2026-11-30: a half-day leave day is never late. Kept so the stored policy column still parses. */
   halfDayLateAfterMinute: 840,
 } as const;
 

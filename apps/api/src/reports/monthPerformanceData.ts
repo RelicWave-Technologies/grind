@@ -312,7 +312,6 @@ export async function loadMonthPerformanceReport(input: {
       ? {
           lateAllowed: rules.policy.lateAllowedPerMonth,
           lateGrace: rules.policy.lateGraceMinutes,
-          halfDayLateAfter: rules.policy.halfDayLateAfterMinute,
           ...monthMinimums(rules.policy, range),
           sandwichFrom: rules.policy.sandwichFrom && rules.policy.sandwichFrom <= range.to ? rules.policy.sandwichFrom : null,
         }
