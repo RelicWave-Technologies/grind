@@ -13,6 +13,7 @@ import {
   monthSheetResponse,
   monthPerformanceLeavePairs,
   monthPerformanceSummaryPairs,
+  salaryCutDays,
   type MonthPerformanceUser,
 } from './monthPerformance';
 
@@ -606,6 +607,43 @@ describe('the leave account the month left behind', () => {
     });
     // 1–20 August is 20 days; one of them unpaid. The 11 days to come are not paid yet.
     expect(monthPerformanceSummaryPairs(rep, rep.rows[0]!)).toContainEqual(['Payable Days', '19 of 20']);
+  });
+
+  it('cuts a day a manager marked absent once the rules are on', () => {
+    // Found on the Nov 2026 sheet: a manager's "A" on a working day is
+    // LWA on the sheet, and it has to cost a day of salary like any other
+    // leave without approval — not be left out of the cut.
+    const rep = build({
+      rulesFrom: '2026-08-01',
+      dayStatusFor: (_u, date) =>
+        date === '2026-08-03' ? status(date, 'WORKING') : date === '2026-08-04' ? status(date, 'UNPAID_LEAVE') : null,
+      overrideFor: (_u, date) => (date === '2026-08-03' ? { code: 'A', computedCode: 'LWP' } : null),
+    });
+    const row = rep.rows[0]!;
+    expect(row.days.find((d) => d.date === '2026-08-03')!.code).toBe('A');
+    expect(row.totals.chargedAbsent).toBe(1);
+    expect(salaryCutDays(row.totals)).toBe(2);
+    const pairs = monthPerformanceSummaryPairs(rep, row);
+    expect(pairs).toContainEqual(['LWA', '1']);
+    expect(pairs).toContainEqual(['Payable Days', '29 of 31']);
+  });
+
+  it('cuts nothing for an absent day before the rules start', () => {
+    // Before the rules an absent day only means nothing was tracked — the
+    // tracker was still being rolled out — so it costs no salary.
+    const rep = build({
+      rulesFrom: '2026-08-10',
+      dayStatusFor: (_u, date) => (date === '2026-08-03' || date === '2026-08-12' ? status(date, 'WORKING') : null),
+      overrideFor: (_u, date) => (date === '2026-08-12' ? { code: 'A', computedCode: 'LWP' } : null),
+    });
+    const row = rep.rows[0]!;
+    expect(row.totals.absent).toBe(2);
+    expect(row.totals.chargedAbsent).toBe(1);
+    expect(monthPerformanceSummaryPairs(rep, row)).toContainEqual(['Payable Days', '30 of 31']);
+
+    const before = build({ dayStatusFor: (_u, date) => (date === '2026-08-03' ? status(date, 'WORKING') : null) });
+    expect(before.rows[0]!.totals.absent).toBe(1);
+    expect(monthPerformanceSummaryPairs(before, before.rows[0]!)).toContainEqual(['Payable Days', '31 of 31']);
   });
 
   it('falls back to the ledger balance without the walk, and says nothing with neither', () => {

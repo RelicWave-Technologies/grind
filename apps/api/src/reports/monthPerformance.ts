@@ -181,6 +181,14 @@ export interface MonthPerformanceTotals {
   /** Unpaid leave days. */
   unpaidLeave: number;
   absent: number;
+  /**
+   * The absent days above that cost salary: those on or after the date the
+   * attendance rules start. Before it, an absent day only says nothing was
+   * tracked — the tracker was still being rolled out — and nobody is cut for
+   * it. From it on, an absent day the rules judge is already leave without
+   * approval (`unpaidLeave`), so what lands here is a manager's "A".
+   */
+  chargedAbsent: number;
   noShift: number;
   /** Sum of the WORK row. */
   workMinutes: number;
@@ -440,7 +448,7 @@ function emptyTotals(): MonthPerformanceTotals {
   return {
     present: 0, paidHalfDay: 0, unpaidHalfDay: 0, splitLeave: 0,
     weeklyOff: 0, holiday: 0, paidLeave: 0,
-    unpaidLeave: 0, absent: 0, noShift: 0, workMinutes: 0, manualMinutes: 0,
+    unpaidLeave: 0, absent: 0, chargedAbsent: 0, noShift: 0, workMinutes: 0, manualMinutes: 0,
     shortDay: 0, underMin: 0, halfDayShort: 0, wfhUnapproved: 0,
     leaveWithoutApproval: 0, ruleDays: 0, lateDays: 0,
   };
@@ -514,6 +522,7 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
       const late = override ? null : (input.lateOrdinalFor?.(user.id, date) ?? null);
 
       countInto(totals, code);
+      if (code === 'A' && input.rulesFrom && date >= input.rulesFrom) totals.chargedAbsent += 1;
       if (rule) countRuleInto(totals, rule);
       if (late !== null) totals.lateDays += 1;
       trackedMs += dayMs;
@@ -625,8 +634,13 @@ function ruleReason(
   }
 }
 
+/**
+ * Days of salary the month costs: unpaid leave, absent days the rules cover
+ * (a manager's "A" — LWA on the sheet), and half of every half day the
+ * balance did not pay for.
+ */
 export function salaryCutDays(totals: MonthPerformanceTotals): number {
-  return totals.unpaidLeave + 0.5 * (totals.unpaidHalfDay + totals.splitLeave);
+  return totals.unpaidLeave + totals.chargedAbsent + 0.5 * (totals.unpaidHalfDay + totals.splitLeave);
 }
 
 // ---------------------------------------------------------------------------
