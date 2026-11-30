@@ -69,6 +69,12 @@ export interface AttendanceRuleContext {
    */
   modeFor: (userId: string) => AttendanceRuleMode;
   /**
+   * An approved early log-out covers this person-day (Lark's "Early Log-Out
+   * Request"). The reports print it beside the day, so a full day on fewer
+   * hours never reads as a mistake. Loaded only while the rules are on.
+   */
+  earlyLogoutFor: (userId: string, date: string) => boolean;
+  /**
    * The door punches the late count was judged on, from the start of the
    * month on, loaded even while the rules are off. The reports print and label
    * from this same lookup, so the Punch in column, the Start label and the
@@ -167,7 +173,7 @@ export async function loadAttendanceRuleContext(input: {
   const modeOf = new Map(people.map((p) => [p.id, p.attendanceRuleMode]));
   const modeFor = (userId: string): AttendanceRuleMode => modeOf.get(userId) ?? 'STANDARD';
   if (!ruleRows || !policy.from) {
-    return { policy, enabled: false, judge: () => null, lateOrdinalFor: () => null, modeFor, punchFor };
+    return { policy, enabled: false, judge: () => null, lateOrdinalFor: () => null, modeFor, punchFor, earlyLogoutFor: () => false };
   }
   const [coveredDates, wfhApproved, unapprovedLeave, calendar, overrides, shiftAssignments, lateTimeline, earlyLogoutApproved] = ruleRows;
 
@@ -328,6 +334,7 @@ export async function loadAttendanceRuleContext(input: {
     lateOrdinalFor,
     modeFor,
     punchFor,
+    earlyLogoutFor: earlyLogoutApproved,
     judge: (userId, date, status, trackedMinutes, minutesOn) => {
       let base = dayVerdict(userId, date, status, trackedMinutes);
       if (!base && sandwichOn && isSandwichOffDay(status)) {

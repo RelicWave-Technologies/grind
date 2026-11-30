@@ -306,6 +306,7 @@ export async function loadMonthPerformanceReport(input: {
     ruleFor: rules.enabled ? rules.judge : undefined,
     fundedDaysFor: calendar.fundedDaysFor,
     lateOrdinalFor: rules.enabled ? rules.lateOrdinalFor : undefined,
+    earlyLogoutFor: rules.enabled ? rules.earlyLogoutFor : undefined,
     rulesFrom: rules.enabled ? rules.policy.from : null,
     ruleMinutes: rules.enabled
       ? {

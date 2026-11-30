@@ -53,6 +53,8 @@ import {
   ATTENDANCE_RULE_LABEL,
   ATTENDANCE_RULE_SHORT,
   DISPLAY_DAY_LABEL,
+  EARLY_LOGOUT_FULL_DAY_MINUTES,
+  EARLY_LOGOUT_HALF_DAY_MINUTES,
   attendanceOverrideShape,
   displayDayCode,
   type DisplayDayCode,
@@ -470,7 +472,13 @@ function AttendanceStatusCell({
   const base = override
     ? `${DISPLAY_DAY_LABEL[code]} — corrected by hand${override.stale ? '; the computed answer has changed since' : ''}`
     : DISPLAY_DAY_LABEL[code];
-  const title = rule ? `${base} — ${ATTENDANCE_RULE_LABEL[rule.tag]}` : base;
+  const ruled = rule ? `${base} — ${ATTENDANCE_RULE_LABEL[rule.tag]}` : base;
+  // Left early with Lark's approval: judged on the early log-out minimums, so
+  // the cell says so — a full day on fewer hours must not look like a slip.
+  const early = day.earlyLogout === true;
+  const title = early
+    ? `${ruled} — early log-out approved in Lark (${EARLY_LOGOUT_FULL_DAY_MINUTES / 60}h full day, ${EARLY_LOGOUT_HALF_DAY_MINUTES / 60}h half day)`
+    : ruled;
 
   const chip = (
     <span className="rep-status">
@@ -482,6 +490,7 @@ function AttendanceStatusCell({
         {override && <span className="rep-status-mark" aria-hidden="true">{override.stale ? '!' : '\u00b7'}</span>}
       </span>
       {rule && <span className="rep-status-remark">{ATTENDANCE_RULE_SHORT[rule.tag]}</span>}
+      {early && <span className="rep-status-remark">EARLY OUT</span>}
     </span>
   );
 

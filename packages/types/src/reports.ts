@@ -189,6 +189,11 @@ export const MemberReportDaySchema = z.object({
     .object({ code: AttendanceOverrideCodeSchema, stale: z.boolean() })
     .nullable()
     .optional(),
+  /**
+   * An approved early log-out (Lark) covers this day: it was judged on the
+   * lower early log-out minimums, and the report says so beside the code.
+   */
+  earlyLogout: z.boolean().optional(),
 });
 export type MemberReportDay = z.infer<typeof MemberReportDaySchema>;
 

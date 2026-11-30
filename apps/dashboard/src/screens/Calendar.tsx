@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouteContext } from '@tanstack/react-router';
 import { CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2 } from 'lucide-react';
+import { EARLY_LOGOUT_FULL_DAY_MINUTES, EARLY_LOGOUT_HALF_DAY_MINUTES } from '@grind/types';
 import { api } from '../lib/api';
 import { hasCapability } from '../lib/auth';
 import { todayKey, fmtDayLabel, monthBounds } from '../lib/format';
@@ -206,10 +207,11 @@ export function CalendarScreen() {
    * Kept as two lists because they mean opposite things: the first is not
    * working, the second is — just not at the office.
    */
-  const { awayByDate, wfhByDate } = useMemo(() => {
+  const { awayByDate, wfhByDate, earlyByDate } = useMemo(() => {
     const away = new Map<string, AwayPerson[]>();
     const wfh = new Map<string, CalendarPerson[]>();
-    if (!data) return { awayByDate: away, wfhByDate: wfh };
+    const early = new Map<string, CalendarPerson[]>();
+    if (!data) return { awayByDate: away, wfhByDate: wfh, earlyByDate: early };
     const users = new Map(data.users.map((u) => [u.id, u] as const));
     const person = (userId: string): CalendarPerson => ({
       userId,
@@ -222,9 +224,12 @@ export function CalendarScreen() {
     for (const [userId, dates] of Object.entries(data.wfh)) {
       for (const date of dates) wfh.set(date, [...(wfh.get(date) ?? []), person(userId)]);
     }
+    for (const [userId, dates] of Object.entries(data.earlyLogout ?? {})) {
+      for (const date of dates) early.set(date, [...(early.get(date) ?? []), person(userId)]);
+    }
     // Stable order so the same faces sit in the same place every render.
-    for (const list of [...away.values(), ...wfh.values()]) list.sort((a, b) => a.name.localeCompare(b.name));
-    return { awayByDate: away, wfhByDate: wfh };
+    for (const list of [...away.values(), ...wfh.values(), ...early.values()]) list.sort((a, b) => a.name.localeCompare(b.name));
+    return { awayByDate: away, wfhByDate: wfh, earlyByDate: early };
   }, [data]);
 
   const [dayOpen, setDayOpen] = useState<string | null>(null);
@@ -366,6 +371,7 @@ export function CalendarScreen() {
                     holiday={holidayByDate.get(cell.date) ?? null}
                     away={awayByDate.get(cell.date) ?? []}
                     wfh={wfhByDate.get(cell.date) ?? []}
+                    early={earlyByDate.get(cell.date) ?? []}
                     onOpen={() => setDayOpen(cell.date)}
                   />
                 ))}
@@ -378,6 +384,7 @@ export function CalendarScreen() {
             <LegendItem kind="paid" label="Paid leave" />
             <LegendItem kind="unpaid" label="Unpaid leave" />
             <LegendItem kind="wfh" label="Working from home" />
+            <LegendItem kind="early" label="Early log-out" />
             <LegendItem kind="off" label="Weekend" />
           </div>
         </Card>
@@ -387,6 +394,7 @@ export function CalendarScreen() {
         date={dayOpen}
         away={dayOpen ? (awayByDate.get(dayOpen) ?? []) : []}
         wfh={dayOpen ? (wfhByDate.get(dayOpen) ?? []) : []}
+        early={dayOpen ? (earlyByDate.get(dayOpen) ?? []) : []}
         holiday={dayOpen ? (holidayByDate.get(dayOpen) ?? null) : null}
         tz={tz}
         onClose={() => setDayOpen(null)}
@@ -434,6 +442,7 @@ function DayCell({
   holiday,
   away,
   wfh,
+  early,
   onOpen,
 }: {
   cell: MonthCell;
@@ -441,6 +450,7 @@ function DayCell({
   holiday: HolidayDto | null;
   away: AwayPerson[];
   wfh: CalendarPerson[];
+  early: CalendarPerson[];
   onOpen: () => void;
 }) {
   const classes = ['cal-day'];
@@ -448,12 +458,12 @@ function DayCell({
   // A holiday paints its own cell, so it must not also read as quiet ground.
   if (cell.weekend && !holiday) classes.push('cal-day--off');
 
-  const interactive = holiday !== null || away.length > 0 || wfh.length > 0;
+  const interactive = holiday !== null || away.length > 0 || wfh.length > 0 || early.length > 0;
   if (interactive) classes.push('cal-day--open');
 
   const label = `${cell.date}${holiday ? `, ${holiday.name}` : ''}${
     away.length ? `, ${away.length} away` : ''
-  }${wfh.length ? `, ${wfh.length} working from home` : ''}`;
+  }${wfh.length ? `, ${wfh.length} working from home` : ''}${early.length ? `, ${early.length} early log-out` : ''}`;
 
   return (
     <div
@@ -491,6 +501,13 @@ function DayCell({
         </span>
       )}
 
+      {/* Left early with permission: working, but on fewer hours that day. */}
+      {early.length > 0 && (
+        <span className="cal-mark cal-mark--early" title={early.map((p) => p.name).join(', ')}>
+          Early out · {early.length === 1 ? early[0]!.name : `${early.length} people`}
+        </span>
+      )}
+
       {away.length > 0 && (
         <span className="cal-faces">
           <AvatarGroup max={MAX_FACES} size={24}>
@@ -515,6 +532,7 @@ function DayModal({
   date,
   away,
   wfh,
+  early,
   holiday,
   tz,
   onClose,
@@ -522,6 +540,7 @@ function DayModal({
   date: string | null;
   away: AwayPerson[];
   wfh: CalendarPerson[];
+  early: CalendarPerson[];
   holiday: HolidayDto | null;
   tz: string;
   onClose: () => void;
@@ -588,6 +607,29 @@ function DayModal({
               <Tr key={p.userId}>
                 <Td>
                   <Identity name={p.name} avatar={<Avatar name={p.name} src={p.avatarUrl ?? undefined} size={24} />} />
+                </Td>
+              </Tr>
+            ))}
+          </Tbody>
+        </Table>
+      )}
+      {/* Approved in Lark to leave early: judged on 6h / 3h that day. */}
+      {early.length > 0 && (
+        <Table density="compact">
+          <THead>
+            <Tr>
+              <Th>Early log-out</Th>
+              <Th align="right">Full / half day</Th>
+            </Tr>
+          </THead>
+          <Tbody>
+            {early.map((p) => (
+              <Tr key={p.userId}>
+                <Td>
+                  <Identity name={p.name} avatar={<Avatar name={p.name} src={p.avatarUrl ?? undefined} size={24} />} />
+                </Td>
+                <Td align="right" mono>
+                  {EARLY_LOGOUT_FULL_DAY_MINUTES / 60}h / {EARLY_LOGOUT_HALF_DAY_MINUTES / 60}h
                 </Td>
               </Tr>
             ))}

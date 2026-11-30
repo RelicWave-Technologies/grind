@@ -14,6 +14,7 @@ import {
   monthPerformanceLeavePairs,
   monthPerformanceSummaryPairs,
   salaryCutDays,
+  sheetWhy,
   type MonthPerformanceUser,
 } from './monthPerformance';
 
@@ -380,6 +381,16 @@ describe('the grid', () => {
     const csv = formatMonthPerformanceCsv(built);
     expect(csv).toContain('"Verma, Deepali"');
     expect(csv.split('\n')[2]!.split(',')).toHaveLength(32);
+  });
+});
+
+describe('the Why row says when an early log-out was approved', () => {
+  const report = { ruleMinutes: { fullDay: 480, halfDay: 240, lateAllowed: 4, lateGrace: 30 } };
+  it('on its own, beside a rule, and beside a late arrival', () => {
+    expect(sheetWhy(report, { rule: null, earlyLogout: true })).toBe('early out');
+    expect(sheetWhy(report, { rule: { tag: 'SHORT_DAY', penaltyDays: 0.5, minMinutes: 360 }, earlyLogout: true })).toBe('<6h · early out');
+    expect(sheetWhy(report, { rule: null, late: 2, earlyLogout: true })).toBe('late 2 · early out');
+    expect(sheetWhy(report, { rule: null, late: 2 })).toBe('late 2');
   });
 });
 

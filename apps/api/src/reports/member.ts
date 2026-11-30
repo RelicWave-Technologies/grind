@@ -187,6 +187,8 @@ export function buildMemberReportDays(input: {
    * reader can tell a judgement from a measurement.
    */
   overrideFor?: (userId: string, date: string) => DayOverride | null;
+  /** An approved early log-out covers the day; printed beside it. */
+  earlyLogoutFor?: (userId: string, date: string) => boolean;
   /** The attendance rules' verdict for a day, when the rules are on. */
   ruleFor?: (
     userId: string,
@@ -364,6 +366,7 @@ export function buildMemberReportDays(input: {
       computedAttendanceCode: computedCode,
       // A corrected day is the corrector's call; no rule speaks for it.
       attendanceRule: override ? null : rule,
+      earlyLogout: input.earlyLogoutFor?.(input.userId, date) ?? false,
     };
   });
 }

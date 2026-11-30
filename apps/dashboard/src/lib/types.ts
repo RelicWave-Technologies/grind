@@ -344,6 +344,12 @@ export interface LeaveCalendarResponse {
    * are working, so they are kept apart from `away`.
    */
   wfh: Record<string, string[]>;
+  /**
+   * userId -> the YYYY-MM-DD days with an approved early log-out (Lark) in
+   * range, on days the person was due to work. Those days are judged on the
+   * lower early log-out minimums.
+   */
+  earlyLogout?: Record<string, string[]>;
   holidays: HolidayDto[];
 }
 

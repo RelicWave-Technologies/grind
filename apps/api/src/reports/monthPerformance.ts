@@ -162,6 +162,8 @@ export interface MonthPerformanceDay {
   rule: AttendanceRuleVerdict | null;
   /** The month's Nth late arrival, when this day was one. */
   late: number | null;
+  /** An approved early log-out covers the day (judged on the lower minimums). */
+  earlyLogout: boolean;
   /** Approved manual minutes inside `workMinutes`. */
   manualMinutes: number;
 }
@@ -291,6 +293,8 @@ export interface MonthPerformanceInput {
   fundedDaysFor?: (userId: string, date: string) => number | undefined;
   /** The month's Nth late arrival on this day, null when on time. */
   lateOrdinalFor?: (userId: string, date: string) => number | null;
+  /** An approved early log-out covers this person-day. */
+  earlyLogoutFor?: (userId: string, date: string) => boolean;
   /** See `MonthPerformanceReport.rulesFrom`. */
   rulesFrom?: string | null;
   /** See `MonthPerformanceReport.ruleMinutes`. */
@@ -548,6 +552,7 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
         computedCode: computed,
         rule,
         late,
+        earlyLogout: input.earlyLogoutFor?.(user.id, date) ?? false,
         manualMinutes: Math.round(dayManualMs / 60_000),
       };
     });
@@ -604,16 +609,18 @@ function hoursWord(minutes: number): string {
  */
 export function sheetWhy(
   report: Pick<MonthPerformanceReport, 'ruleMinutes'>,
-  day: Pick<MonthPerformanceDay, 'rule'> & { late?: number | null },
+  day: Pick<MonthPerformanceDay, 'rule'> & { late?: number | null; earlyLogout?: boolean },
 ): string {
   // A late arrival is worth showing even when it costs nothing yet: "late 3"
   // tells the reader how close the month is to the 5th. A day another rule
   // already cut is not counted as late (one cut a day), so it shows only that
   // rule's reason.
+  // An approved early log-out is said too, so a full day on fewer hours (or
+  // "<6h" instead of "<8h") explains itself.
   const late = day.late ? `late ${day.late}` : '';
-  if (!day.rule || day.rule.tag === 'LATE') return late;
-  const reason = ruleReason(report, day.rule);
-  return late && reason ? `${reason} · ${late}` : reason || late;
+  const reason = day.rule && day.rule.tag !== 'LATE' ? ruleReason(report, day.rule) : '';
+  const early = day.earlyLogout ? 'early out' : '';
+  return [reason, late, early].filter(Boolean).join(' · ');
 }
 
 function ruleReason(

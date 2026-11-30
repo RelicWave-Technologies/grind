@@ -154,6 +154,8 @@
 /* Mint, the kit's "fine" pastel: somebody at home is working, not away, so it
    must not borrow either leave colour. */
 .cal-mark--wfh    { background: var(--ui-mint); }
+/* Cream, the kit's "heads-up" pastel: still working, on fewer hours that day. */
+.cal-mark--early  { background: var(--ui-cream); }
 
 /* ── Half days ──────────────────────────────────────────────────────────── */
 
@@ -214,6 +216,7 @@
 .cal-legend__swatch--paid    { background: var(--ui-lilac); }
 .cal-legend__swatch--unpaid  { background: var(--ui-pink); }
 .cal-legend__swatch--wfh     { background: var(--ui-mint); }
+.cal-legend__swatch--early   { background: var(--ui-cream); }
 .cal-legend__swatch--off     { background: var(--ui-surface-inset); }
 
 /* ── Month title ────────────────────────────────────────────────────────── */

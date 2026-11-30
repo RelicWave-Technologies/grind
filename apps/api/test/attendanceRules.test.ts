@@ -250,6 +250,26 @@ describe('attendance rules — the month report', () => {
     expect((await ruleLines(s.member.id)).has('2026-09-01')).toBe(false);
     // Under 3h is still a full day of leave, now judged against 3h.
     expect(day('2026-09-02')).toMatchObject({ rule: { tag: 'UNDER_MIN', minMinutes: 180 } });
+
+    // Every report says why: the month sheet's Why row…
+    const { report } = await september(s);
+    expect(day('2026-09-01').earlyLogout).toBe(true);
+    expect(sheetWhy(report, day('2026-09-01'))).toBe('early out');
+    expect(sheetWhy(report, day('2026-09-02'))).toBe('<3h · early out');
+    expect(day('2026-09-03').earlyLogout).toBe(false);
+
+    // …the member report's day rows…
+    const auth = { Authorization: `Bearer ${s.adminToken}` };
+    const params = new URLSearchParams({ userId: s.member.id, from: '2026-09-01', to: '2026-09-03', tz: 'Asia/Kolkata' });
+    const member = await request(app).get(`/v1/reports/team/member?${params.toString()}`).set(auth);
+    expect(member.status).toBe(200);
+    const flags = (member.body.member.days as Array<{ date: string; earlyLogout?: boolean }>).map((d) => [d.date, d.earlyLogout]);
+    expect(flags).toEqual([['2026-09-01', true], ['2026-09-02', true], ['2026-09-03', false]]);
+
+    // …and the leave calendar.
+    const cal = await request(app).get('/v1/leave/calendar?from=2026-09-01&to=2026-09-30').set(auth);
+    expect(cal.status).toBe(200);
+    expect(cal.body.earlyLogout).toEqual({ [s.member.id]: ['2026-09-01', '2026-09-02'] });
   });
 
   it('ignores an early log-out that was not approved', async () => {
