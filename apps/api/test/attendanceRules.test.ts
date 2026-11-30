@@ -342,19 +342,45 @@ describe('attendance rules — late arrivals', () => {
     expect(day('2026-09-04')).toMatchObject({ code: 'P', rule: null });
     expect(day('2026-09-05')).toMatchObject({ rule: { tag: 'LATE', penaltyDays: 0.5 } });
     expect(day('2026-09-07')).toMatchObject({ rule: { tag: 'LATE', penaltyDays: 0.5 } });
-    expect(day('2026-09-08')).toMatchObject({ late: 7, rule: { tag: 'SHORT_DAY', penaltyDays: 0.5 } });
+    // The short day is the short-day rule's one cut, and not a late arrival.
+    expect(day('2026-09-08')).toMatchObject({ late: null, rule: { tag: 'SHORT_DAY', penaltyDays: 0.5 } });
     expect(day('2026-09-09')).toMatchObject({ late: null, code: 'P', rule: null });
-    expect(row.totals.lateDays).toBe(7);
-    // The Why row keeps the late count running on a day another rule cut.
+    expect(row.totals.lateDays).toBe(6);
     const { report } = await september(s);
     expect(sheetWhy(report, day('2026-09-04'))).toBe('late 4');
-    expect(sheetWhy(report, day('2026-09-08'))).toBe('<7h · late 7');
+    expect(sheetWhy(report, day('2026-09-08'))).toBe('<7h');
 
     const lines = await ruleLines(s.member.id);
     expect(lines.get('2026-09-05')).toBe(-0.5);
     expect(lines.get('2026-09-07')).toBe(-0.5);
     expect(lines.get('2026-09-08')).toBe(-0.5);
     expect(lines.has('2026-09-04')).toBe(false);
+  });
+
+  it('does not spend a free late arrival on a day another rule already cut', async () => {
+    const s = await seed();
+    // Late AND short on the 1st: the short day is the cut, and it must not
+    // use up one of the four free late arrivals.
+    await work(s.member.id, '2026-09-01', 5, '09:55');
+    await punch(s.ws.id, s.member.id, '2026-09-01');
+    const lateDays = ['2026-09-02', '2026-09-03', '2026-09-04', '2026-09-05', '2026-09-07'];
+    for (const date of lateDays) {
+      await work(s.member.id, date, 8, '09:55');
+      await punch(s.ws.id, s.member.id, date);
+    }
+
+    const { day, row } = await september(s);
+    expect(day('2026-09-01')).toMatchObject({ late: null, rule: { tag: 'SHORT_DAY', penaltyDays: 0.5 } });
+    expect(lateDays.map((d) => day(d).late)).toEqual([1, 2, 3, 4, 5]);
+    // The fourth late arrival is still free; only the fifth costs half a day.
+    expect(day('2026-09-05')).toMatchObject({ code: 'P', rule: null });
+    expect(day('2026-09-07')).toMatchObject({ rule: { tag: 'LATE', penaltyDays: 0.5 } });
+    expect(row.totals.lateDays).toBe(5);
+
+    const lines = await ruleLines(s.member.id);
+    expect(lines.get('2026-09-01')).toBe(-0.5);
+    expect(lines.has('2026-09-05')).toBe(false);
+    expect(lines.get('2026-09-07')).toBe(-0.5);
   });
 
   it('does not count a punch on an approved WFH day as a late arrival', async () => {
@@ -672,8 +698,9 @@ describe('attendance rules — HTTP surfaces', () => {
     const why = block.find((l) => l.startsWith('Why,'));
     expect(status?.split(',').slice(1, 9)).toEqual(['P', 'HD', 'L', 'L', 'P', 'WO', 'LWA', 'LWA']);
     // The 1st is a late arrival that costs nothing yet: shown so the count is
-    // visible. The 2nd and 3rd were late too, shown beside the hours cut.
-    expect(why?.split(',').slice(1, 9)).toEqual(['late 1', '<7h · late 2', '<3.5h · late 3', 'WFH', '', '', 'no leave', 'unapproved']);
+    // visible. The 2nd and 3rd were late too, but the hours rule is their one
+    // cut, so they are not counted as late arrivals.
+    expect(why?.split(',').slice(1, 9)).toEqual(['late 1', '<7h', '<3.5h', 'WFH', '', '', 'no leave', 'unapproved']);
     expect(block[0]).toContain('Payable Days');
 
     const xlsx = await request(app).get('/v1/reports/month-performance.xlsx?month=2026-09').set(auth);

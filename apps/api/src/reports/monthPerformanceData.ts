@@ -10,7 +10,7 @@ import {
 import { loadAttendanceRuleContext, type AttendanceRuleContext } from '../attendance/ruleContext';
 import { reconcileRuleLedger, verdictKey, type RuleVerdicts } from '../attendance/ruleLedger';
 import { timesheetCalendarInputs } from '../leave';
-import { loadTimeline } from '../time';
+import { loadTimelineShared } from '../time';
 import { accrualStartDate, loadBalances } from '../leave/repository';
 import {
   buildMonthPerformance,
@@ -138,7 +138,7 @@ async function loadMonthInputs(input: {
   // here cannot disagree with the hours anywhere else.
   // One round: none of these needs another's rows.
   const [timeline, overrides, rules, calendar, balances] = await Promise.all([
-    loadTimeline({ userIds, from: range.from, to: range.to, tz: range.tz, now: new Date(nowMs) }),
+    loadTimelineShared({ userIds, from: range.from, to: range.to, tz: range.tz, now: new Date(nowMs) }),
     userIds.length === 0 ? [] : prisma.attendanceOverride.findMany({
       where: {
         userId: { in: userIds },

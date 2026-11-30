@@ -182,11 +182,12 @@ export interface MonthPerformanceTotals {
   unpaidLeave: number;
   absent: number;
   /**
-   * The absent days above that cost salary: those on or after the date the
-   * attendance rules start. Before it, an absent day only says nothing was
-   * tracked — the tracker was still being rolled out — and nobody is cut for
-   * it. From it on, an absent day the rules judge is already leave without
-   * approval (`unpaidLeave`), so what lands here is a manager's "A".
+   * The absent days above that cost salary: a manager's "A", on or after the
+   * date the attendance rules start. Before it, an absent day only says
+   * nothing was tracked — the tracker was still being rolled out — and nobody
+   * is cut for it. From it on, an absent day the rules judge is already leave
+   * without approval (`unpaidLeave`); one they do not judge (an EXEMPT person)
+   * is not a cut either, so only a correction lands here.
    */
   chargedAbsent: number;
   noShift: number;
@@ -522,7 +523,7 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
       const late = override ? null : (input.lateOrdinalFor?.(user.id, date) ?? null);
 
       countInto(totals, code);
-      if (code === 'A' && input.rulesFrom && date >= input.rulesFrom) totals.chargedAbsent += 1;
+      if (override && code === 'A' && input.rulesFrom && date >= input.rulesFrom) totals.chargedAbsent += 1;
       if (rule) countRuleInto(totals, rule);
       if (late !== null) totals.lateDays += 1;
       trackedMs += dayMs;
@@ -606,9 +607,9 @@ export function sheetWhy(
   day: Pick<MonthPerformanceDay, 'rule'> & { late?: number | null },
 ): string {
   // A late arrival is worth showing even when it costs nothing yet: "late 3"
-  // tells the reader how close the month is to the 5th. On a day another rule
-  // already cut, it is shown beside that reason, so the late numbers on the row
-  // still count up 1, 2, 3 with none missing.
+  // tells the reader how close the month is to the 5th. A day another rule
+  // already cut is not counted as late (one cut a day), so it shows only that
+  // rule's reason.
   const late = day.late ? `late ${day.late}` : '';
   if (!day.rule || day.rule.tag === 'LATE') return late;
   const reason = ruleReason(report, day.rule);

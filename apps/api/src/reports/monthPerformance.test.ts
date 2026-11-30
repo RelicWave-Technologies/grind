@@ -641,6 +641,16 @@ describe('the leave account the month left behind', () => {
     expect(row.totals.chargedAbsent).toBe(1);
     expect(monthPerformanceSummaryPairs(rep, row)).toContainEqual(['Payable Days', '30 of 31']);
 
+    // A day the rules do not judge (an exempt person) reads absent but is
+    // nobody's call that it was: no cut either.
+    const exempt = build({
+      rulesFrom: '2026-08-01',
+      dayStatusFor: (_u, date) => (date === '2026-08-03' ? status(date, 'WORKING') : null),
+    });
+    expect(exempt.rows[0]!.totals.absent).toBe(1);
+    expect(exempt.rows[0]!.totals.chargedAbsent).toBe(0);
+    expect(monthPerformanceSummaryPairs(exempt, exempt.rows[0]!)).toContainEqual(['Payable Days', '31 of 31']);
+
     const before = build({ dayStatusFor: (_u, date) => (date === '2026-08-03' ? status(date, 'WORKING') : null) });
     expect(before.rows[0]!.totals.absent).toBe(1);
     expect(monthPerformanceSummaryPairs(before, before.rows[0]!)).toContainEqual(['Payable Days', '31 of 31']);

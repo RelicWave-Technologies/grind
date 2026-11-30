@@ -21,6 +21,7 @@ import {
 } from '@grind/types';
 import { punchInMs, type PunchLookup } from '../attendance/punches';
 import { loadEntryLiveEvidence } from '../insights/liveEntryEvidence';
+import { memoizedRead } from '../lib/readMemo';
 
 /**
  * The one way the API reads tracked time.
@@ -198,6 +199,23 @@ export async function loadTimeline(input: {
     now: input.now,
   });
   return withDays(loaded, input.tz, input.from, input.to);
+}
+
+/**
+ * `loadTimeline`, read once per request for the same people and days (see
+ * `lib/readMemo`). The month sheet and the attendance rules' late count both
+ * need a month of tracked time; inside one GET they share a single read.
+ * The result is shared: callers must not mutate it.
+ */
+export function loadTimelineShared(input: {
+  userIds: readonly string[];
+  from: string;
+  to: string;
+  tz: string;
+  now?: Date;
+}): Promise<LoadedTimelineDays> {
+  const key = ['timeline', [...new Set(input.userIds)].sort().join(','), input.from, input.to, input.tz].join('\u0000');
+  return memoizedRead(key, () => loadTimeline(input));
 }
 
 /** Attribute an already-loaded timeline to workspace dates. */

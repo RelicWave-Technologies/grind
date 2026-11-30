@@ -25,8 +25,9 @@ import type { MonthPerformanceCode } from '../reports/monthPerformance';
  *   5. Punching in at the door after the shift start plus the grace period is
  *      a late arrival — on a first-half leave day, after the afternoon time
  *      (14:00 by default), no grace. A few a month are allowed; each one after
- *      that is half a day of leave — unless another rule already charged that
- *      day, which is the one cut.
+ *      that is half a day of leave. A day another rule already charged (a short
+ *      day, say) is that rule's one cut, and is not counted as a late arrival
+ *      at all — it does not use up one of the free ones either.
  *   6. Sandwich: a weekly off or a holiday — or a run of them — between two
  *      normal working days that the person was away for in full (leave of any
  *      kind, or a rule that made the whole day leave) is leave too, a day for
@@ -270,8 +271,9 @@ export function isLateArrival(input: {
 
 /**
  * The verdict for a day once late arrivals are counted. Another rule's verdict
- * stands on its own — one cut a day. Otherwise the Nth late arrival of the
- * month costs half a day once N is past the allowance.
+ * stands on its own — one cut a day; the late count skips such a day, so it
+ * normally has no ordinal here. Otherwise the Nth late arrival of the month
+ * costs half a day once N is past the allowance.
  */
 export function withLateRule(
   base: AttendanceRuleVerdict | null,

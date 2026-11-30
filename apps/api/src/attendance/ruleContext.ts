@@ -24,7 +24,7 @@ import {
   type AttendanceRulePolicy,
   type SandwichOverrideCode,
 } from './rules';
-import { dayFactsFrom, loadDayFactAssignments, loadTimeline } from '../time';
+import { dayFactsFrom, loadDayFactAssignments, loadTimeline, loadTimelineShared } from '../time';
 
 /**
  * Everything the attendance rules need beyond the calendar and the hours,
@@ -155,6 +155,11 @@ export async function loadAttendanceRuleContext(input: {
           dates.length === 0
             ? null
             : loadDayFactAssignments({ userIds: input.userIds, from: lateFrom, to: input.to, tz: input.tz }),
+          // Tracked time over the days the late count walks: a day another
+          // rule already charged is not a late arrival (see the count below).
+          dates.length === 0
+            ? null
+            : loadTimelineShared({ userIds: input.userIds, from: lateFrom, to: input.to, tz: input.tz }),
         ]),
   ]);
   const modeOf = new Map(people.map((p) => [p.id, p.attendanceRuleMode]));
@@ -162,7 +167,7 @@ export async function loadAttendanceRuleContext(input: {
   if (!ruleRows || !policy.from) {
     return { policy, enabled: false, judge: () => null, lateOrdinalFor: () => null, modeFor, punchFor };
   }
-  const [coveredDates, wfhApproved, unapprovedLeave, calendar, overrides, shiftAssignments] = ruleRows;
+  const [coveredDates, wfhApproved, unapprovedLeave, calendar, overrides, shiftAssignments, lateTimeline] = ruleRows;
 
   // Tracked minutes for working days outside the range that flank a run of days
   // off reaching the range's edge, which no caller holds. Only a run through
@@ -203,6 +208,22 @@ export async function loadAttendanceRuleContext(input: {
   const leaveApplied = ranges(unapprovedLeave);
   const today = dateKeyInTimeZone(new Date(input.nowMs ?? Date.now()), input.tz);
 
+  /** One day's own verdict on the minimums in force that day, late rule aside. */
+  const dayVerdict = (userId: string, date: string, status: DayStatus | null, trackedMinutes: number) => {
+    const punch = punchFor(userId, date);
+    return judgeDay({ ...policy, ...minimumsOn(date, policy, policy.minimumsHistory) }, {
+      date,
+      today,
+      status,
+      trackedMinutes,
+      punched: punch !== null && (punch.inMinute !== null || punch.outMinute !== null),
+      punchCoverage: coverage.has(date),
+      wfhApproved: wfhApproved(userId, date),
+      leaveApplied: leaveApplied(userId, date),
+      mode: modeFor(userId),
+    });
+  };
+
   // Late arrivals, numbered within each month in date order: the door punch-in
   // against the shift assigned for that date, one grace for everyone (on a
   // first-half leave day, the policy's afternoon time instead).
@@ -233,6 +254,11 @@ export async function loadAttendanceRuleContext(input: {
       // A corrected day is the corrector's call, lateness included.
       if (overridden.has(key)) continue;
       const day = facts!.factsFor(userId, date);
+      // One cut a day: a day another rule already charged (a short day, say)
+      // is that rule's day, and does not use up one of the month's free late
+      // arrivals either.
+      const minutes = Math.round(lateTimeline!.bucket(userId, date).counted / 60_000);
+      if (dayVerdict(userId, date, day.status, minutes)) continue;
       const late = isLateArrival({
         status: day.status,
         mode: modeFor(userId),
@@ -249,22 +275,6 @@ export async function loadAttendanceRuleContext(input: {
     }
   }
   const lateOrdinalFor = (userId: string, date: string) => lateOrdinal.get(`${userId}|${date}`) ?? null;
-
-  /** One day's own verdict on the minimums in force that day, late rule aside. */
-  const dayVerdict = (userId: string, date: string, status: DayStatus | null, trackedMinutes: number) => {
-    const punch = punchFor(userId, date);
-    return judgeDay({ ...policy, ...minimumsOn(date, policy, policy.minimumsHistory) }, {
-      date,
-      today,
-      status,
-      trackedMinutes,
-      punched: punch !== null && (punch.inMinute !== null || punch.outMinute !== null),
-      punchCoverage: coverage.has(date),
-      wfhApproved: wfhApproved(userId, date),
-      leaveApplied: leaveApplied(userId, date),
-      mode: modeFor(userId),
-    });
-  };
 
   /**
    * The sandwich rule for a weekly off or a holiday. The working days either
