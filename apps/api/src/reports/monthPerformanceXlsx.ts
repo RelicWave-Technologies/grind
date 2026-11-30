@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { ATTENDANCE_RULE_DEFAULTS, minToHhmm } from '@grind/types';
+import { ATTENDANCE_RULE_DEFAULTS, EARLY_LOGOUT_FULL_DAY_MINUTES, EARLY_LOGOUT_HALF_DAY_MINUTES, minToHhmm } from '@grind/types';
 import {
   monthPerformanceGridRows,
   monthPerformanceLeavePairs,
@@ -423,11 +423,17 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
         `The 3rd late arrival this month — punched in more than ${settings.lateGrace} min after shift start. ` +
           `The first ${settings.lateAllowed} are free; each one after is a half day. ` +
           `On a first-half leave day, late means punching in after ` +
-          `${minToHhmm(settings.halfDayLateAfter ?? ATTENDANCE_RULE_DEFAULTS.halfDayLateAfterMinute)}, no grace`,
+          `${minToHhmm(settings.halfDayLateAfter ?? ATTENDANCE_RULE_DEFAULTS.halfDayLateAfterMinute)}, no grace. ` +
+          `A day already cut for short hours is not counted as late — one cut a day`,
       ],
       [
-        `${why({ tag: 'SHORT_DAY', penaltyDays: 0.5 })} · late 2`,
-        'Both on one day: short hours and the 2nd late arrival. The day is cut once, for the hours',
+        'early out',
+        `Left early with an approved Lark Early Log-Out Request. That day ${minToHhmm(EARLY_LOGOUT_FULL_DAY_MINUTES)} ` +
+          `is a full day and ${minToHhmm(EARLY_LOGOUT_HALF_DAY_MINUTES)} a half day`,
+      ],
+      [
+        `${sheetWhy(report, { rule: { tag: 'SHORT_DAY', penaltyDays: 0.5, minMinutes: EARLY_LOGOUT_FULL_DAY_MINUTES } })} · early out`,
+        `Left early with approval but worked under ${minToHhmm(EARLY_LOGOUT_FULL_DAY_MINUTES)}, so it counts as a half day`,
       ],
     ];
     if (settings.minimumsChange) {

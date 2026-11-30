@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
+import ExcelJS from 'exceljs';
 import { prisma } from '@grind/db';
 import { ulid } from 'ulid';
 import { buildApp } from '../src/app';
@@ -266,10 +267,31 @@ describe('attendance rules — the month report', () => {
     const flags = (member.body.member.days as Array<{ date: string; earlyLogout?: boolean }>).map((d) => [d.date, d.earlyLogout]);
     expect(flags).toEqual([['2026-09-01', true], ['2026-09-02', true], ['2026-09-03', false]]);
 
-    // …and the leave calendar.
+    // …the leave calendar…
     const cal = await request(app).get('/v1/leave/calendar?from=2026-09-01&to=2026-09-30').set(auth);
     expect(cal.status).toBe(200);
     expect(cal.body.earlyLogout).toEqual({ [s.member.id]: ['2026-09-01', '2026-09-02'] });
+
+    // …and the Excel workbook: the grid's Why row, and the legend that explains it.
+    const xlsx = await request(app)
+      .get('/v1/reports/month-performance.xlsx?month=2026-09')
+      .set(auth)
+      .buffer(true)
+      .parse((r, cb) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(xlsx.status).toBe(200);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(xlsx.body as Buffer);
+    const texts: string[] = [];
+    book.eachSheet((sheet) => sheet.eachRow((row) => row.eachCell((cell) => texts.push(String(cell.value ?? '')))));
+    expect(texts).toContain('early out');
+    expect(texts).toContain('<3h · early out');
+    expect(texts.some((t) => t.startsWith('Left early with an approved Lark Early Log-Out Request'))).toBe(true);
+    // The legend no longer pairs a short day with a late number: one cut a day.
+    expect(texts).not.toContain('<7h · late 2');
   });
 
   it('ignores an early log-out that was not approved', async () => {
