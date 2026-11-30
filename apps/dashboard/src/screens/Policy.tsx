@@ -9,7 +9,13 @@ import type {
   MonitoringSettingsAuditListResponse,
   WorkspacePolicyDto,
 } from '@grind/types';
-import { IDLE_THRESHOLD_OPTIONS, SCREENSHOT_INTERVAL_OPTIONS, minToHhmm } from '@grind/types';
+import {
+  EARLY_LOGOUT_FULL_DAY_MINUTES,
+  EARLY_LOGOUT_HALF_DAY_MINUTES,
+  IDLE_THRESHOLD_OPTIONS,
+  SCREENSHOT_INTERVAL_OPTIONS,
+  minToHhmm,
+} from '@grind/types';
 import { api } from '../lib/api';
 import { adminLeavePolicyQuery, monitoringAuditsQuery, workspacePolicyQuery } from '../lib/queries';
 import {
@@ -256,6 +262,11 @@ export function PolicyScreen() {
                   label="Work from home"
                   value={leaveQ.data.wfhRequiresApproval ? 'Required' : 'Optional'}
                   hint="Tracked time with no punch"
+                />
+                <PolicyRule
+                  label="Early log-out"
+                  value={`${formatMinutes(EARLY_LOGOUT_FULL_DAY_MINUTES)} / ${formatMinutes(EARLY_LOGOUT_HALF_DAY_MINUTES)}`}
+                  hint="Approved in Lark · full / half day that day"
                 />
                 <PolicyRule
                   label="Late allowed"

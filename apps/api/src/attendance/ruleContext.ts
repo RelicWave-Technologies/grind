@@ -11,7 +11,7 @@ import {
   type DayStatus,
 } from '@grind/types';
 import { leaveDateRange } from '../leave/workingCalendar';
-import { loadApprovedWfh, loadOrCreateLeavePolicy, loadWorkingCalendar } from '../leave/repository';
+import { loadApprovedEarlyLogout, loadApprovedWfh, loadOrCreateLeavePolicy, loadWorkingCalendar } from '../leave/repository';
 import { loadPunchLookup, type PunchLookup } from './punches';
 import {
   isLateArrival,
@@ -160,6 +160,8 @@ export async function loadAttendanceRuleContext(input: {
           dates.length === 0
             ? null
             : loadTimelineShared({ userIds: input.userIds, from: lateFrom, to: input.to, tz: input.tz }),
+          // Approved early log-outs: their days are judged on lower minimums.
+          loadApprovedEarlyLogout({ workspaceId: input.workspaceId, userIds: input.userIds, from: readFrom, to: wideTo }),
         ]),
   ]);
   const modeOf = new Map(people.map((p) => [p.id, p.attendanceRuleMode]));
@@ -167,7 +169,7 @@ export async function loadAttendanceRuleContext(input: {
   if (!ruleRows || !policy.from) {
     return { policy, enabled: false, judge: () => null, lateOrdinalFor: () => null, modeFor, punchFor };
   }
-  const [coveredDates, wfhApproved, unapprovedLeave, calendar, overrides, shiftAssignments, lateTimeline] = ruleRows;
+  const [coveredDates, wfhApproved, unapprovedLeave, calendar, overrides, shiftAssignments, lateTimeline, earlyLogoutApproved] = ruleRows;
 
   // Tracked minutes for working days outside the range that flank a run of days
   // off reaching the range's edge, which no caller holds. Only a run through
@@ -219,6 +221,7 @@ export async function loadAttendanceRuleContext(input: {
       punched: punch !== null && (punch.inMinute !== null || punch.outMinute !== null),
       punchCoverage: coverage.has(date),
       wfhApproved: wfhApproved(userId, date),
+      earlyLogoutApproved: earlyLogoutApproved(userId, date),
       leaveApplied: leaveApplied(userId, date),
       mode: modeFor(userId),
     });

@@ -89,6 +89,11 @@ const EnvSchema = z.object({
   /// WFH requests are mirrored into Timo, which the attendance rules read.
   /// Read it through larkWfhApprovalCode().
   LARK_WFH_APPROVAL_CODE: z.string().min(1).optional(),
+  /// approval_code of the Lark "Early Log-Out Request" approval. Present =
+  /// approved early log-outs are mirrored into Timo, and the attendance rules
+  /// judge those days on the lower early log-out minimums.
+  /// Read it through larkEarlyLogoutApprovalCode().
+  LARK_EARLY_LOGOUT_APPROVAL_CODE: z.string().min(1).optional(),
   // --- Developer tools ---
   // Comma-separated emails allowed to use the hidden developer tools (remote
   // agent resync at /dev/resync). Empty or unset = the feature is off and its
@@ -213,6 +218,11 @@ export function larkLeaveApprovalCode(): string | undefined {
 /** The Lark "Work From Home Request" approval_code; see larkLeaveApprovalCode. */
 export function larkWfhApprovalCode(): string | undefined {
   return (process.env.LARK_WFH_APPROVAL_CODE ?? env.LARK_WFH_APPROVAL_CODE)?.trim() || undefined;
+}
+
+/** The Lark "Early Log-Out Request" approval_code; see larkLeaveApprovalCode. */
+export function larkEarlyLogoutApprovalCode(): string | undefined {
+  return (process.env.LARK_EARLY_LOGOUT_APPROVAL_CODE ?? env.LARK_EARLY_LOGOUT_APPROVAL_CODE)?.trim() || undefined;
 }
 
 export function isDeveloperEmail(email: string | null | undefined): boolean {

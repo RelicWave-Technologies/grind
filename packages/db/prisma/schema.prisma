@@ -42,6 +42,7 @@ model Workspace {
   leaveLedgerEntries        LeaveLedgerEntry[]
   attendancePunches         AttendancePunch[]
   wfhRequests               WfhRequest[]
+  earlyLogoutRequests       EarlyLogoutRequest[]
   attendanceOverrides       AttendanceOverride[]
   attendanceOverrideEvents  AttendanceOverrideEvent[]
   agentCommands             AgentCommand[]
@@ -432,6 +433,7 @@ model User {
   companyHolidaysCreated           CompanyHoliday[]          @relation("HolidayCreator")
   attendancePunches                AttendancePunch[]
   wfhRequests                      WfhRequest[]
+  earlyLogoutRequests              EarlyLogoutRequest[]
   attendanceOverrides              AttendanceOverride[]      @relation("AttendanceOverrideSubject")
   attendanceOverridesAuthored      AttendanceOverride[]      @relation("AttendanceOverrideAuthor")
   attendanceOverrideEvents         AttendanceOverrideEvent[] @relation("AttendanceOverrideEventSubject")
@@ -1311,21 +1313,21 @@ model ActivityFlag {
 /// their own tracked time on Edit Time. Raw TimeEntry/Screenshot/ActivitySample
 /// rows are never deleted.
 model TimeInvalidation {
-  id              String       @id @default(cuid())
+  id              String        @id @default(cuid())
   workspaceId     String
-  workspace       Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace       Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   /// The flag whose review made this invalidation. NULL when a person removed
   /// the time themselves on Edit Time (or a manager did it for them there).
   flagId          String?       @unique
   flag            ActivityFlag? @relation(fields: [flagId], references: [id], onDelete: Cascade)
   userId          String
-  user            User         @relation("TimeInvalidationSubject", fields: [userId], references: [id], onDelete: Cascade)
+  user            User          @relation("TimeInvalidationSubject", fields: [userId], references: [id], onDelete: Cascade)
   windowStart     DateTime
   windowEnd       DateTime
   invalidatedById String?
-  invalidatedBy   User?        @relation("TimeInvalidationActor", fields: [invalidatedById], references: [id], onDelete: SetNull)
+  invalidatedBy   User?         @relation("TimeInvalidationActor", fields: [invalidatedById], references: [id], onDelete: SetNull)
   reason          String
-  createdAt       DateTime     @default(now())
+  createdAt       DateTime      @default(now())
 
   @@index([workspaceId, windowStart])
   @@index([userId, windowStart])
@@ -1613,6 +1615,32 @@ model WfhRequest {
   updatedAt        DateTime           @updatedAt
 
   @@index([workspaceId, startDate, endDate])
+  @@index([userId, status])
+}
+
+/// An early log-out request mirrored from Lark's "Early Log-Out Request"
+/// approval: permission to leave before the day's hours are in. An approved one
+/// judges that day on the lower early log-out minimums (see
+/// apps/api/src/attendance/rules.ts).
+model EarlyLogoutRequest {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The business date the person leaves early on. The form is one day.
+  date             DateTime           @db.Date
+  reason           String
+  status           LeaveRequestStatus @default(PENDING)
+  /// When the person submitted it in Lark — not when Timo first saw it.
+  appliedAt        DateTime?
+  larkInstanceCode String             @unique
+  larkApprovalCode String?
+  larkSyncedAt     DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([workspaceId, date])
   @@index([userId, status])
 }
 

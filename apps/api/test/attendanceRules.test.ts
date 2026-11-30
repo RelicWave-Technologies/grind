@@ -220,6 +220,56 @@ describe('attendance rules — the month report', () => {
     expect(balance.balanceDays).toBe(1 + charged);
   });
 
+  it('judges a day with an approved early log-out on 6h / 3h', async () => {
+    const s = await seed();
+    // 1 Sep: 6h 30m — short on 7h. 2 Sep: 2h — short of even half a day.
+    await work(s.member.id, '2026-09-01', 6.5, '09:00');
+    await punch(s.ws.id, s.member.id, '2026-09-01', '09:00');
+    await work(s.member.id, '2026-09-02', 2, '09:00');
+    await punch(s.ws.id, s.member.id, '2026-09-02', '09:00');
+    let { day } = await september(s);
+    expect(day('2026-09-01')).toMatchObject({ rule: { tag: 'SHORT_DAY' } });
+    expect((await ruleLines(s.member.id)).get('2026-09-01')).toBe(-0.5);
+
+    const approve = (date: string, status: 'APPROVED' | 'REJECTED') =>
+      prisma.earlyLogoutRequest.create({
+        data: {
+          workspaceId: s.ws.id,
+          userId: s.member.id,
+          date: new Date(`${date}T00:00:00Z`),
+          reason: 'Hospital',
+          status,
+          larkInstanceCode: `early-${ulid()}`,
+        },
+      });
+    await approve('2026-09-01', 'APPROVED');
+    await approve('2026-09-02', 'APPROVED');
+    ({ day } = await september(s));
+    // Over 6h with permission to leave: a full day, and the charge is gone.
+    expect(day('2026-09-01')).toMatchObject({ code: 'P', rule: null });
+    expect((await ruleLines(s.member.id)).has('2026-09-01')).toBe(false);
+    // Under 3h is still a full day of leave, now judged against 3h.
+    expect(day('2026-09-02')).toMatchObject({ rule: { tag: 'UNDER_MIN', minMinutes: 180 } });
+  });
+
+  it('ignores an early log-out that was not approved', async () => {
+    const s = await seed();
+    await work(s.member.id, '2026-09-01', 6.5, '09:00');
+    await punch(s.ws.id, s.member.id, '2026-09-01', '09:00');
+    await prisma.earlyLogoutRequest.create({
+      data: {
+        workspaceId: s.ws.id,
+        userId: s.member.id,
+        date: new Date('2026-09-01T00:00:00Z'),
+        reason: 'Hospital',
+        status: 'REJECTED',
+        larkInstanceCode: `early-${ulid()}`,
+      },
+    });
+    const { day } = await september(s);
+    expect(day('2026-09-01')).toMatchObject({ rule: { tag: 'SHORT_DAY', minMinutes: 420 } });
+  });
+
   it('follows the facts when they change: a late approval removes the charge', async () => {
     const s = await seed();
     await seedWeek(s);

@@ -148,6 +148,46 @@ describe('judgeDay — work from home', () => {
   });
 });
 
+describe('judgeDay — approved early log-out', () => {
+  // The 8h / 4h minimums, as from 23 Nov 2026.
+  const EIGHT = { ...POLICY, fullDayMinMinutes: 480, halfDayMinMinutes: 240 };
+  const early = (trackedMinutes: number, over: Partial<AttendanceDayFacts> = {}) =>
+    judgeDay(EIGHT, facts({ trackedMinutes, earlyLogoutApproved: true, ...over }));
+
+  it('6h or more is a full day', () => {
+    // The Pawan case: 7h 14m with an approved early log-out was a half day on 8h.
+    expect(judgeDay(EIGHT, facts({ trackedMinutes: 434 }))).toMatchObject({ tag: 'SHORT_DAY' });
+    expect(early(434)).toBeNull();
+    expect(early(360)).toBeNull();
+  });
+
+  it('3h to under 6h is a half day, judged against 6h', () => {
+    expect(early(359)).toEqual({ tag: 'SHORT_DAY', penaltyDays: 0.5, minMinutes: 360 });
+    expect(early(180)).toEqual({ tag: 'SHORT_DAY', penaltyDays: 0.5, minMinutes: 360 });
+  });
+
+  it('under 3h is a full day of leave, judged against 3h', () => {
+    expect(early(179)).toEqual({ tag: 'UNDER_MIN', penaltyDays: 1, minMinutes: 180 });
+  });
+
+  it('never raises a policy minimum that is already lower', () => {
+    const low = { ...POLICY, fullDayMinMinutes: 300, halfDayMinMinutes: 150 };
+    expect(judgeDay(low, facts({ trackedMinutes: 310, earlyLogoutApproved: true }))).toBeNull();
+    expect(judgeDay(low, facts({ trackedMinutes: 160, earlyLogoutApproved: true }))).toMatchObject({ minMinutes: 300 });
+  });
+
+  it('lowers only the hours: an absent or unapproved-WFH day is judged as before', () => {
+    expect(early(0, { punched: false })).toMatchObject({ tag: 'NO_APPLICATION' });
+    expect(early(420, { punched: false })).toMatchObject({ tag: 'WFH_UNAPPROVED' });
+  });
+
+  it('judges the working half of a half-day leave on 3h', () => {
+    const half = { status: HALF_PAID };
+    expect(early(200, half)).toBeNull();
+    expect(early(170, half)).toEqual({ tag: 'HALF_DAY_SHORT', penaltyDays: 0.5, minMinutes: 180 });
+  });
+});
+
 describe('judgeDay — per-person mode', () => {
   it('REMOTE skips the work-from-home rule but keeps the hours', () => {
     expect(judgeDay(POLICY, facts({ trackedMinutes: 540, punched: false, mode: 'REMOTE' }))).toBeNull();

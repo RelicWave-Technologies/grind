@@ -5,7 +5,7 @@ import { buildApp } from './app';
 import { startCardCallback } from './lark';
 import { startLarkTokenRefreshScheduler } from './lark/refreshScheduler';
 import { startAttendanceRulesScheduler } from './attendance/ruleScheduler';
-import { startLarkLeaveIngest, startLarkWfhIngest } from './leave';
+import { startLarkEarlyLogoutIngest, startLarkLeaveIngest, startLarkWfhIngest } from './leave';
 import { startManualTimeLarkOutboxWorker } from './manualTime/larkOutbox';
 import { startAccessRequestLarkOutboxWorker } from './access/larkOutbox';
 import { startTicketOutboxWorker } from './tickets/outbox';
@@ -33,6 +33,8 @@ const server = app.listen(port, () => {
   startLarkLeaveIngest();
   // Mirrors Lark "Work From Home Request" decisions; no-op without a code.
   startLarkWfhIngest();
+  // Mirrors Lark "Early Log-Out Request" decisions; no-op without a code.
+  startLarkEarlyLogoutIngest();
   // Keeps the attendance rules' leave charges current between report loads.
   startAttendanceRulesScheduler();
   startLarkTokenRefreshScheduler();

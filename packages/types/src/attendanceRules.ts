@@ -267,6 +267,14 @@ export const AttendanceRuleExceptionsResponseSchema = z.object({
 export type AttendanceRuleExceptionsResponse = z.infer<typeof AttendanceRuleExceptionsResponseSchema>;
 
 /**
+ * The minimums on a day with an approved early log-out (Lark's "Early Log-Out
+ * Request"): leaving early with permission, 6 h is a full day and 3 h a half
+ * day — or the policy's own minimums, where those are lower still.
+ */
+export const EARLY_LOGOUT_FULL_DAY_MINUTES = 6 * 60;
+export const EARLY_LOGOUT_HALF_DAY_MINUTES = 3 * 60;
+
+/**
  * What a day reads as to a person — six words HR already uses. The month sheet
  * and the dashboard chips print these; the detailed codes underneath
  * (`PL_HD/LWP_HD` and the rest) stay internal, because whether a half was

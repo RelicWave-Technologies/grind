@@ -1,6 +1,8 @@
 import { dayCredit, isLate } from '@grind/core';
 import {
   addDays,
+  EARLY_LOGOUT_FULL_DAY_MINUTES,
+  EARLY_LOGOUT_HALF_DAY_MINUTES,
   roundToHalfDay,
   type AttendanceRuleMode,
   type AttendanceRuleTag,
@@ -28,6 +30,10 @@ import type { MonthPerformanceCode } from '../reports/monthPerformance';
  *      that is half a day of leave. A day another rule already charged (a short
  *      day, say) is that rule's one cut, and is not counted as a late arrival
  *      at all — it does not use up one of the free ones either.
+ *   2a. An approved early log-out (Lark's "Early Log-Out Request") judges its
+ *      day on lower minimums: `EARLY_LOGOUT_FULL_DAY_MINUTES` (6 h) is a full
+ *      day and `EARLY_LOGOUT_HALF_DAY_MINUTES` (3 h) a half day — or the
+ *      policy's own, where those are lower still.
  *   6. Sandwich: a weekly off or a holiday — or a run of them — between two
  *      normal working days that the person was away for in full (leave of any
  *      kind, or a rule that made the whole day leave) is leave too, a day for
@@ -72,6 +78,8 @@ export interface AttendanceDayFacts {
   punchCoverage: boolean;
   /** An approved WFH request covers this date. */
   wfhApproved: boolean;
+  /** An approved early log-out request covers this date. */
+  earlyLogoutApproved?: boolean;
   /** A pending or rejected leave request covers this date. */
   leaveApplied: boolean;
   /** How the rules treat this person. Absent = STANDARD. */
@@ -98,6 +106,14 @@ export function judgeDay(
   if (expected <= 0) return null;
 
   const minutes = Math.max(0, facts.trackedMinutes);
+  // The minimums this day is judged on: the policy's, or — leaving early with
+  // an approved request — the early log-out ones where those are lower.
+  const fullDayMinMinutes = facts.earlyLogoutApproved
+    ? Math.min(policy.fullDayMinMinutes, EARLY_LOGOUT_FULL_DAY_MINUTES)
+    : policy.fullDayMinMinutes;
+  const halfDayMinMinutes = facts.earlyLogoutApproved
+    ? Math.min(policy.halfDayMinMinutes, EARLY_LOGOUT_HALF_DAY_MINUTES)
+    : policy.halfDayMinMinutes;
   const verdict = (tag: AttendanceRuleTag, penaltyDays: number): AttendanceRuleVerdict => ({
     tag,
     penaltyDays: roundToHalfDay(penaltyDays),
@@ -105,8 +121,8 @@ export function judgeDay(
 
   // The working half of an approved half-day leave.
   if (expected < 1) {
-    const half = dayCredit(minutes, { fullDayMinutes: policy.fullDayMinMinutes, halfDayMinutes: policy.halfDayMinMinutes });
-    return half !== 'NONE' ? null : { ...verdict('HALF_DAY_SHORT', expected), minMinutes: policy.halfDayMinMinutes };
+    const half = dayCredit(minutes, { fullDayMinutes: fullDayMinMinutes, halfDayMinutes: halfDayMinMinutes });
+    return half !== 'NONE' ? null : { ...verdict('HALF_DAY_SHORT', expected), minMinutes: halfDayMinMinutes };
   }
 
   // Nobody at the door and nothing tracked: away, and the only question is
@@ -125,12 +141,12 @@ export function judgeDay(
   // policy's history) — the one definition in @grind/core. Exactly the minimum
   // is enough: only less falls short.
   const credit = dayCredit(minutes, {
-    fullDayMinutes: policy.fullDayMinMinutes,
-    halfDayMinutes: policy.halfDayMinMinutes,
+    fullDayMinutes: fullDayMinMinutes,
+    halfDayMinutes: halfDayMinMinutes,
   });
   if (credit === 'FULL') return null;
-  if (credit === 'HALF') return { ...verdict('SHORT_DAY', 0.5), minMinutes: policy.fullDayMinMinutes };
-  return { ...verdict('UNDER_MIN', 1), minMinutes: policy.halfDayMinMinutes };
+  if (credit === 'HALF') return { ...verdict('SHORT_DAY', 0.5), minMinutes: fullDayMinMinutes };
+  return { ...verdict('UNDER_MIN', 1), minMinutes: halfDayMinMinutes };
 }
 
 /** A correction's code, as far as the sandwich rule cares. */
