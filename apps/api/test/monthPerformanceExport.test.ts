@@ -533,8 +533,9 @@ describe('a correction moves the days after it', () => {
     await leave('2026-08-10', '2026-08-10', 'FIRST_HALF', 0.5);
     await leave('2026-08-21', '2026-08-21', 'FULL', 1);
 
-    // The half day spends 0.5, so the full day has 0.5 behind it and splits.
-    expect((await statusRow(s.admin.token, s.inTeam.email))(21)).toBe('L');
+    // The half day spends 0.5, so the full day has 0.5 behind it and splits:
+    // half paid, half cut, which the cell says as ½PL.
+    expect((await statusRow(s.admin.token, s.inTeam.email))(21)).toBe('½PL');
     expect(await cut(s.admin.token, s.inTeam.email)).toBe('0.5 days');
 
     await prisma.attendanceOverride.create({

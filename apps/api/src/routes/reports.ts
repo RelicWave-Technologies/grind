@@ -40,7 +40,7 @@ import type { TimelineInvalidation } from '@grind/core';
 import { loadInvalidations, loadTimeline, withEntryMeta } from '../time';
 import type { RoleTitle } from '../scoring/presets';
 import { timesheetCalendarInputs } from '../leave';
-import { earnedParts, formatMonthPerformanceCsv, monthSheetResponse, payableDays, salaryCutDays, sheetCode } from '../reports/monthPerformance';
+import { earnedParts, formatMonthPerformanceCsv, leaveCounts, monthSheetResponse, payableDays, salaryCutDays, sheetCode } from '../reports/monthPerformance';
 import { monthPerformanceXlsx } from '../reports/monthPerformanceXlsx';
 import { loadMonthPerformanceReport, reconcileMonthRules, resolveReportMonth } from '../reports/monthPerformanceData';
 import { computeMonthPointers, storeMonthPointers } from '../reports/monthPointersData';
@@ -749,8 +749,8 @@ reportsRouter.get('/month-summary', requireCapability('reports.team.read'), asyn
         mode: personOf.get(row.user.id)?.attendanceRuleMode ?? 'STANDARD',
         present: count('P'),
         halfDay: count('HD'),
-        pl: count('PL'),
-        leave: count('L'),
+        pl: leaveCounts(row.days).pl,
+        leave: leaveCounts(row.days).leave,
         lwa: count('LWA'),
         late: row.totals.lateDays,
         salaryCut: salaryCutDays(row.totals),

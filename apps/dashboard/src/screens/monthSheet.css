@@ -9,6 +9,8 @@
 .xl-s--hd   { --xl-fill: var(--ui-cream); }
 .xl-s--pl   { --xl-fill: var(--ui-mint); }
 .xl-s--l    { --xl-fill: var(--ui-pink); }
+/* Half paid, half cut: still cost salary, so L's block; the "½PL" says the rest. */
+.xl-s--half-pl { --xl-fill: var(--ui-pink); }
 .xl-s--lwa  { --xl-fill: var(--ui-coral); }
 .xl-s--hl   { --xl-fill: var(--ui-lilac); }
 .xl-s--wo   { --xl-fill: var(--ui-surface-sunken); }

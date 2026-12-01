@@ -788,7 +788,8 @@ describe('attendance rules — HTTP surfaces', () => {
     const block = lines.slice(memberAt);
     const status = block.find((l) => l.startsWith('Status,'));
     const why = block.find((l) => l.startsWith('Why,'));
-    expect(status?.split(',').slice(1, 9)).toEqual(['P', 'HD', 'L', 'L', 'P', 'WO', 'LWA', 'LWA']);
+    // The 3rd is a full day the last half day of balance paid half of: ½PL.
+    expect(status?.split(',').slice(1, 9)).toEqual(['P', 'HD', '½PL', 'L', 'P', 'WO', 'LWA', 'LWA']);
     // The 1st is a late arrival that costs nothing yet: shown so the count is
     // visible. The 2nd and 3rd were late too, but the hours rule is their one
     // cut, so they are not counted as late arrivals.

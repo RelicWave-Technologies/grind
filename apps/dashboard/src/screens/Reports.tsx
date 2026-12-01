@@ -54,6 +54,7 @@ import {
   ATTENDANCE_RULE_SHORT,
   DISPLAY_DAY_LABEL,
   EARLY_LOGOUT_FULL_DAY_MINUTES,
+  displayCodeSlug,
   EARLY_LOGOUT_HALF_DAY_MINUTES,
   attendanceOverrideShape,
   displayDayCode,
@@ -483,7 +484,7 @@ function AttendanceStatusCell({
   const chip = (
     <span className="rep-status">
       <span
-        className={`rep-status-chip rep-status-chip--${code === '--' ? 'none' : code.toLowerCase()}${override ? ' is-override' : ''}`}
+        className={`rep-status-chip rep-status-chip--${displayCodeSlug(code)}${override ? ' is-override' : ''}`}
         title={title}
       >
         {code}

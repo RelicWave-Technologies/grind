@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { AttendanceOverrideCode, DayStatus, WorkingDayKind } from '@grind/types';
+import { displayDayCode, type AttendanceOverrideCode, type DayStatus, type WorkingDayKind } from '@grind/types';
 import type { PunchLookup } from '../attendance/punches';
 import {
   buildMonthPerformance,
@@ -15,6 +15,8 @@ import {
   monthPerformanceSummaryPairs,
   salaryCutDays,
   sheetWhy,
+  leaveCounts,
+  type MonthPerformanceDay,
   type MonthPerformanceUser,
 } from './monthPerformance';
 
@@ -381,6 +383,17 @@ describe('the grid', () => {
     const csv = formatMonthPerformanceCsv(built);
     expect(csv).toContain('"Verma, Deepali"');
     expect(csv.split('\n')[2]!.split(',')).toHaveLength(32);
+  });
+});
+
+describe('a full day of leave the balance paid half of', () => {
+  it('reads ½PL, and counts half under PL and half under Leave', () => {
+    expect(displayDayCode('PL_HD/LWP_HD')).toBe('½PL');
+    expect(displayDayCode('PL')).toBe('PL');
+    expect(displayDayCode('LWP')).toBe('L');
+    const day = (code: string) => ({ code, rule: null }) as Pick<MonthPerformanceDay, 'code' | 'rule'>;
+    // One ½PL day, three unpaid days and one fully paid day.
+    expect(leaveCounts([day('PL_HD/LWP_HD'), day('LWP'), day('LWP'), day('LWP'), day('PL')])).toEqual({ pl: 1.5, leave: 3.5 });
   });
 });
 

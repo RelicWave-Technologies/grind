@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { EARLY_LOGOUT_FULL_DAY_MINUTES, EARLY_LOGOUT_HALF_DAY_MINUTES, minToHhmm } from '@grind/types';
 import {
+  leaveCounts,
   monthPerformanceGridRows,
   monthPerformanceLeavePairs,
   monthPerformanceSummaryPairs,
@@ -94,6 +95,9 @@ const CODE_FILL: Record<SheetCode, string> = {
   P: BLOCK_LIME,
   HD: BLOCK_CREAM,
   PL: BLOCK_MINT,
+  // Half paid, half cut: it still cost salary, so it shares L's block; the
+  // "½PL" in the cell says the other half was paid.
+  '½PL': BLOCK_PINK,
   L: BLOCK_PINK,
   LWA: BLOCK_CORAL,
   HL: BLOCK_LILAC,
@@ -349,8 +353,8 @@ function buildSummarySheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport)
       team: row.user.teamName ?? '',
       present: count('P'),
       halfDay: count('HD'),
-      pl: count('PL'),
-      leave: count('L'),
+      pl: leaveCounts(row.days).pl,
+      leave: leaveCounts(row.days).leave,
       lwa: count('LWA'),
       late: row.totals.lateDays,
       avg: fmtMinutes(averageWorkMinutes(report, row)),
@@ -387,7 +391,8 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
     ['P', 'Present — a full day'],
     ['HD', 'Half day — worked half, the other half was leave'],
     ['PL', 'Paid leave — a full day of leave paid from the leave balance'],
-    ['L', 'Leave the balance could not (fully) pay for — those days are unpaid'],
+    ['½PL', 'Half paid leave — a full day of leave: ½ day paid from the balance, ½ day unpaid. Counts ½ under PL and ½ under Leave'],
+    ['L', 'Leave the balance could not pay for — those days are unpaid'],
     ['LWA', 'Leave without approval — absent with no approved leave'],
     ['HL', 'Company holiday'],
     ['WO', 'Weekly off'],

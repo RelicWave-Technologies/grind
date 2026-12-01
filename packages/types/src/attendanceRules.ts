@@ -283,19 +283,32 @@ export const EARLY_LOGOUT_HALF_DAY_MINUTES = 3 * 60;
  *   P    present, a full day
  *   HD   half day — worked half, the other half was leave
  *   PL   paid leave — a full day of leave the balance paid for
- *   L    leave the balance did not (fully) pay for — approved, or made leave by a rule
+ *   ½PL  a full day of leave the balance paid half of — half paid, half unpaid
+ *   L    leave the balance paid none of — approved, or made leave by a rule
  *   LWA  leave without approval — absent with no approved application
  *   HL   company holiday
  *   WO   weekly off
  *   --   no shift assigned
  */
-export type DisplayDayCode = 'P' | 'HD' | 'PL' | 'L' | 'LWA' | 'HL' | 'WO' | '--';
+export type DisplayDayCode = 'P' | 'HD' | 'PL' | '½PL' | 'L' | 'LWA' | 'HL' | 'WO' | '--';
+
+/**
+ * A display code as a CSS class suffix: "½PL" → "half-pl", "--" → "none".
+ * Shared so the month sheet, the report chips and the legend agree.
+ */
+export function displayCodeSlug(code: string): string {
+  if (code === '--') return 'none';
+  return code.replace('½', 'half-').toLowerCase();
+}
 
 export function displayDayCode(code: string, ruleTag?: AttendanceRuleTag | null): DisplayDayCode {
   switch (code) {
     case 'P': return 'P';
     case 'PL_HD':
     case 'LWP_HD': return 'HD';
+    // A full day away the balance reached halfway: say so, rather than an L
+    // that hides the half day of balance it did spend.
+    case 'PL_HD/LWP_HD': return '½PL';
     case 'HL': return 'HL';
     case 'WO': return 'WO';
     case '--': return '--';
@@ -311,6 +324,7 @@ export const DISPLAY_DAY_LABEL: Record<DisplayDayCode, string> = {
   P: 'Present',
   HD: 'Half day',
   PL: 'Paid leave',
+  '½PL': 'Half paid leave — ½ day from the balance, ½ day unpaid',
   L: 'Leave — not covered by the balance',
   LWA: 'Leave without approval',
   HL: 'Holiday',

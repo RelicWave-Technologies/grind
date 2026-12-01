@@ -704,6 +704,26 @@ export function monthPerformanceGridRows(
  * the balance. Holidays and weekly offs are left to the grid — nobody needs
  * them added up to decide anything.
  */
+/**
+ * The sheet's PL and Leave counts. A ½PL day is a full day of leave the
+ * balance paid half of, so it counts half under each: the two counts add up
+ * to the days of leave the cells show, and PL says how much of it was paid.
+ */
+export function leaveCounts(days: ReadonlyArray<Pick<MonthPerformanceDay, 'code' | 'rule'>>): { pl: number; leave: number } {
+  let pl = 0;
+  let leave = 0;
+  for (const d of days) {
+    const code = sheetCode(d);
+    if (code === 'PL') pl += 1;
+    else if (code === 'L') leave += 1;
+    else if (code === '½PL') {
+      pl += 0.5;
+      leave += 0.5;
+    }
+  }
+  return { pl, leave };
+}
+
 export function monthPerformanceSummaryPairs(
   report: Pick<MonthPerformanceReport, 'dates'> & { today?: string | null },
   row: MonthPerformanceRow,
@@ -711,11 +731,12 @@ export function monthPerformanceSummaryPairs(
   const count = (code: SheetCode) => row.days.filter((d) => sheetCode(d) === code).length;
   const payable = payableDays(report, row);
   const of = payableBaseDays(report, row);
+  const leave = leaveCounts(row.days);
   return [
     ['Present', String(count('P'))],
     ['Half Day', String(count('HD'))],
-    ['PL', String(count('PL'))],
-    ['Leave', String(count('L'))],
+    ['PL', fmtDays(leave.pl)],
+    ['Leave', fmtDays(leave.leave)],
     ['LWA', String(count('LWA'))],
     ['Late', String(row.totals.lateDays)],
     ['Avg Hours', fmtMinutes(averageWorkMinutes(report, row))],

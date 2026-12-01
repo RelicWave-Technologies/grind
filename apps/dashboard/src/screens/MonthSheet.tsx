@@ -5,6 +5,7 @@ import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, ChevronLeft, ChevronRight, Undo2, X } from 'lucide-react';
 import {
   DISPLAY_DAY_LABEL,
+  displayCodeSlug,
   type AttendanceOverrideHistoryResponse,
   type DisplayDayCode,
   type MonthSheetDay,
@@ -58,19 +59,24 @@ const PROVISIONAL: Record<Shape, DisplayDayCode> = { P: 'P', HALF_LEAVE: 'HD', F
 
 const QUICK_REASONS = ['Agent was down', 'Forgot to start Timo', 'Client visit', 'Approved by manager'];
 
-const LEGEND: ReadonlyArray<DisplayDayCode> = ['P', 'HD', 'PL', 'L', 'LWA', 'HL', 'WO'];
+const LEGEND: ReadonlyArray<DisplayDayCode> = ['P', 'HD', 'PL', '½PL', 'L', 'LWA', 'HL', 'WO'];
 /** Short enough to sit on one line; the full meaning is the tooltip. */
 const LEGEND_SHORT: Record<DisplayDayCode, string> = {
-  P: 'Present', HD: 'Half day', PL: 'Paid leave', L: 'Unpaid leave', LWA: 'No approval', HL: 'Holiday', WO: 'Week off', '--': 'No shift',
+  P: 'Present', HD: 'Half day', PL: 'Paid leave', '½PL': 'Half paid leave', L: 'Unpaid leave', LWA: 'No approval', HL: 'Holiday', WO: 'Week off', '--': 'No shift',
 };
 
-const STATUS_OPTIONS = (['P', 'HD', 'PL', 'L', 'LWA', 'HL', 'WO', '--'] as const).map((code) => ({
+const STATUS_OPTIONS = (['P', 'HD', 'PL', '½PL', 'L', 'LWA', 'HL', 'WO', '--'] as const).map((code) => ({
   value: code,
   label: `${code} — ${DISPLAY_DAY_LABEL[code]}`,
 }));
 
+/** "2", "1.5" — halves kept, whole numbers left whole. */
+function days(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
 function codeClass(code: string): string {
-  return code === '--' ? 'none' : code.toLowerCase();
+  return displayCodeSlug(code);
 }
 
 /** 'YYYY-MM' for every month from `from` to `to`, inclusive. */
@@ -542,8 +548,9 @@ const PersonBlock = memo(function PersonBlock({
   const counts: Array<[string, string]> = [
     ['Present', String(count('P'))],
     ['Half Day', String(count('HD'))],
-    ['PL', String(count('PL'))],
-    ['Leave', String(count('L'))],
+    // A ½PL day counts half under each, so the two add up to the leave shown.
+    ['PL', days(count('PL') + count('½PL') / 2)],
+    ['Leave', days(count('L') + count('½PL') / 2)],
     ['LWA', String(count('LWA'))],
     ['Late', String(shown.filter((d) => d?.late).length)],
     // Every hour shown, a Sunday worked included, over the days worked (P 1, HD ½, leave 0).
