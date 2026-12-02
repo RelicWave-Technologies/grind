@@ -397,6 +397,39 @@ describe('a full day of leave the balance paid half of', () => {
   });
 });
 
+describe('a half day whose leave half the balance paid', () => {
+  const day = (code: string, tag: string | null = null) =>
+    ({ code, rule: tag ? { tag, penaltyDays: 0.5 } : null }) as Pick<MonthPerformanceDay, 'code' | 'rule'>;
+
+  it('reads HD and counts ½ under PL, so PL matches the paid leave', () => {
+    expect(displayDayCode('PL_HD')).toBe('HD');
+    // A manager's two half-day corrections the balance paid for: 1 day of PL.
+    expect(leaveCounts([day('PL_HD'), day('PL_HD')])).toEqual({ pl: 1, leave: 0 });
+  });
+
+  it('counts nothing for an unpaid half day, which the salary cut already carries', () => {
+    expect(leaveCounts([day('LWP_HD'), day('LWP_HD', 'SHORT_DAY')])).toEqual({ pl: 0, leave: 0 });
+  });
+
+  it('keeps leave without approval out of both counts', () => {
+    expect(leaveCounts([day('A'), day('LWP', 'NO_APPLICATION')])).toEqual({ pl: 0, leave: 0 });
+  });
+
+  it('takes PL from what the balance paid when the account is known', () => {
+    const paid = (code: string, paidLeaveDays: number, tag: string | null = null) =>
+      ({ ...day(code, tag), paidLeaveDays }) as Pick<MonthPerformanceDay, 'code' | 'rule' | 'paidLeaveDays'>;
+    // An absence the balance covered reads LWA but was paid; a manager's half
+    // day on a weekly off reads HD but cost the balance nothing.
+    expect(leaveCounts([paid('PL', 1, 'NO_APPLICATION'), paid('PL_HD', 0), paid('PL_HD', 0.5), paid('LWP', 0)]))
+      .toEqual({ pl: 1.5, leave: 1 });
+  });
+
+  it('adds up with every other kind of leave day', () => {
+    expect(leaveCounts([day('PL'), day('PL_HD'), day('PL_HD/LWP_HD'), day('LWP'), day('LWP_HD'), day('P'), day('WO')]))
+      .toEqual({ pl: 2, leave: 1.5 });
+  });
+});
+
 describe('the Why row says when an early log-out was approved', () => {
   const report = { ruleMinutes: { fullDay: 480, halfDay: 240, lateAllowed: 4, lateGrace: 30 } };
   it('on its own, beside a rule, and beside a late arrival', () => {

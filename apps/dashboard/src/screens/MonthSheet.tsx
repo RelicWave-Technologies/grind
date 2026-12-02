@@ -548,9 +548,10 @@ const PersonBlock = memo(function PersonBlock({
   const counts: Array<[string, string]> = [
     ['Present', String(count('P'))],
     ['Half Day', String(count('HD'))],
-    // A ½PL day counts half under each, so the two add up to the leave shown.
-    ['PL', days(count('PL') + count('½PL') / 2)],
-    ['Leave', days(count('L') + count('½PL') / 2)],
+    // Each day says what it adds (see `dayLeaveShare`): PL is the leave the
+    // balance paid — a half day's paid half included — and matches the account.
+    ['PL', days(sum((d) => d.pl))],
+    ['Leave', days(sum((d) => d.leave))],
     ['LWA', String(count('LWA'))],
     ['Late', String(shown.filter((d) => d?.late).length)],
     // Every hour shown, a Sunday worked included, over the days worked (P 1, HD ½, leave 0).

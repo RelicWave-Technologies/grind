@@ -200,6 +200,10 @@ export const MonthSheetDaySchema = z.object({
   manualMinutes: z.number().default(0),
   /** What average hours divide by for this day: P 1, HD 0.5, leave / off / to come 0. */
   dayWeight: z.number().default(0),
+  /** Days of leave the balance paid for this day — what it adds to PL, so PL matches the account's Paid Leave. */
+  pl: z.number().default(0),
+  /** Days of unpaid leave it counts under Leave: L 1, ½PL ½. */
+  leave: z.number().default(0),
   /** 'Diwali', 'Paid leave' — whatever the calendar called the day. */
   label: z.string().nullable(),
   /** Set when somebody corrected the day by hand. */

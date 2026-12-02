@@ -164,6 +164,12 @@ export interface MonthPerformanceDay {
   earlyLogout: boolean;
   /** Approved manual minutes inside `workMinutes`. */
   manualMinutes: number;
+  /**
+   * Days of this date's leave the balance paid for, from the leave account's
+   * own walk — 0 when it paid nothing. Absent when the report was built
+   * without an account, and the cell's code is all there is to go on.
+   */
+  paidLeaveDays?: number;
 }
 
 export interface MonthPerformanceTotals {
@@ -493,6 +499,15 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
 
   const rows: MonthPerformanceRow[] = input.users.map((user) => {
     const totals = emptyTotals();
+    // Somebody with nothing earned and nothing taken still has an account:
+    // zeros, not a blank.
+    const leaveAccount = input.leaveAccountFor
+      ? (input.leaveAccountFor(user.id) ?? { opening: 0, earned: 0, paid: 0, closing: 0, lines: [] })
+      : null;
+    const paidOn = new Map<string, number>();
+    for (const line of leaveAccount?.lines ?? []) {
+      if (line.kind === 'leave') paidOn.set(line.date, (paidOn.get(line.date) ?? 0) + (line.paid ?? 0));
+    }
     // The month's hours are the sum of the time, rounded once. Adding up the
     // rounded days drifts from the team report by up to half a minute a day.
     let trackedMs = 0;
@@ -552,6 +567,7 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
         late,
         earlyLogout: input.earlyLogoutFor?.(user.id, date) ?? false,
         manualMinutes: Math.round(dayManualMs / 60_000),
+        ...(leaveAccount ? { paidLeaveDays: paidOn.get(date) ?? 0 } : {}),
       };
     });
     totals.workMinutes = Math.round(trackedMs / 60_000);
@@ -561,11 +577,7 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
       days,
       totals,
       balanceDays: input.balanceFor?.(user.id) ?? null,
-      // Somebody with nothing earned and nothing taken still has an account:
-      // zeros, not a blank.
-      leaveAccount: input.leaveAccountFor
-        ? (input.leaveAccountFor(user.id) ?? { opening: 0, earned: 0, paid: 0, closing: 0, lines: [] })
-        : null,
+      leaveAccount,
     };
   });
 
@@ -705,21 +717,36 @@ export function monthPerformanceGridRows(
  * them added up to decide anything.
  */
 /**
- * The sheet's PL and Leave counts. A ½PL day is a full day of leave the
- * balance paid half of, so it counts half under each: the two counts add up
- * to the days of leave the cells show, and PL says how much of it was paid.
+ * How much of one day the sheet's PL and Leave counts add up.
+ *
+ * PL is the leave the balance paid for that day, read from the leave account,
+ * so the PL count always equals the account's Paid Leave. The cell cannot say
+ * it: a half day whose leave half was paid reads HD, an absence the balance
+ * covered reads LWA, and a manager's half day on a weekly off reads HD though
+ * a weekly off costs the balance nothing. Without an account, the code is read
+ * instead (PL 1, ½PL and a paid half day ½).
+ *
+ * Leave counts the full days the balance did not pay for (L) and the unpaid
+ * half of a ½PL day.
  */
-export function leaveCounts(days: ReadonlyArray<Pick<MonthPerformanceDay, 'code' | 'rule'>>): { pl: number; leave: number } {
+export function dayLeaveShare(
+  day: Pick<MonthPerformanceDay, 'code' | 'rule'> & { paidLeaveDays?: number },
+): { pl: number; leave: number } {
+  const code = sheetCode(day);
+  const leave = code === 'L' ? 1 : code === '½PL' ? 0.5 : 0;
+  if (day.paidLeaveDays !== undefined) return { pl: day.paidLeaveDays, leave };
+  const pl = code === 'PL' ? 1 : code === '½PL' || day.code === 'PL_HD' ? 0.5 : 0;
+  return { pl, leave };
+}
+
+/** The sheet's PL and Leave counts — see {@link dayLeaveShare}. */
+export function leaveCounts(days: ReadonlyArray<Pick<MonthPerformanceDay, 'code' | 'rule' | 'paidLeaveDays'>>): { pl: number; leave: number } {
   let pl = 0;
   let leave = 0;
   for (const d of days) {
-    const code = sheetCode(d);
-    if (code === 'PL') pl += 1;
-    else if (code === 'L') leave += 1;
-    else if (code === '½PL') {
-      pl += 0.5;
-      leave += 0.5;
-    }
+    const share = dayLeaveShare(d);
+    pl += share.pl;
+    leave += share.leave;
   }
   return { pl, leave };
 }
@@ -907,6 +934,8 @@ export function monthSheetResponse(
             late: !!d?.late,
             manualMinutes: d?.manualMinutes ?? 0,
             dayWeight: d ? dayWeight(d, report.today) : 0,
+            pl: d ? dayLeaveShare(d).pl : 0,
+            leave: d ? dayLeaveShare(d).leave : 0,
             label: d?.label ?? null,
             override: d?.override
               ? { code: attendanceOverrideShape(d.override.code), stale: d.override.stale, reason: d.override.reason ?? '' }

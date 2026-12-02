@@ -389,11 +389,11 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
 
   const legend: Array<[SheetCode, string]> = [
     ['P', 'Present — a full day'],
-    ['HD', 'Half day — worked half, the other half was leave'],
+    ['HD', 'Half day — worked half, the other half was leave. When the balance paid that half, it counts ½ under PL'],
     ['PL', 'Paid leave — a full day of leave paid from the leave balance'],
     ['½PL', 'Half paid leave — a full day of leave: ½ day paid from the balance, ½ day unpaid. Counts ½ under PL and ½ under Leave'],
     ['L', 'Leave the balance could not pay for — those days are unpaid'],
-    ['LWA', 'Leave without approval — absent with no approved leave'],
+    ['LWA', 'Leave without approval — absent with no approved leave. When the balance paid for the day, it also counts under PL'],
     ['HL', 'Company holiday'],
     ['WO', 'Weekly off'],
     ['--', 'No shift assigned'],
