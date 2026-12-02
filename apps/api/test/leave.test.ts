@@ -339,23 +339,39 @@ describe('per-person accrual rate', () => {
     expect(b.body.balance.accruedDays).toBe(a.body.balance.accruedDays * 2);
   });
 
-  it('a rate change only affects months not already granted', async () => {
+  it('a rate change rewrites the month still running, never a closed one', async () => {
     const u = await seedAdminWithShift();
     await request(app).get('/v1/leave/me/balance').set(auth(u.accessToken));
     const before = await prisma.leaveLedgerEntry.count({
       where: { userId: u.userId, kind: 'ACCRUAL' },
     });
+    const thisMonth = new Date().toISOString().slice(0, 7);
 
-    // Raising the rate must not silently rewrite history: the months already
-    // written keep their sourceKey and are skipped.
-    await prisma.user.update({
-      where: { id: u.userId }, data: { leaveAccrualDaysOverride: 2 },
-    });
+    // Raising the rate must not rewrite history — closed months have been
+    // reported and paid on — but this month's credit, written at the old rate
+    // on its first read, must follow it.
+    await request(app)
+      .patch(`/v1/admin/leave/members/${u.userId}`)
+      .set(auth(u.accessToken))
+      .send({ accrualDays: 2 });
     const res = await request(app).get('/v1/leave/me/balance').set(auth(u.accessToken));
 
-    expect(await prisma.leaveLedgerEntry.count({
-      where: { userId: u.userId, kind: 'ACCRUAL' },
-    })).toBe(before);
-    expect(res.body.balance.accruedDays).toBe(before);
+    const rows = await prisma.leaveLedgerEntry.findMany({
+      where: { userId: u.userId, kind: 'ACCRUAL', sourceKey: { startsWith: 'accrual:' } },
+      select: { sourceKey: true, days: true },
+    });
+    expect(rows.length).toBe(before);
+    for (const r of rows) expect(r.days).toBe(r.sourceKey.endsWith(thisMonth) ? 2 : 1);
+    expect(res.body.balance.accruedDays).toBe(before + 1);
+  });
+
+  it('never credits a month that has not started, whatever date it is read at', async () => {
+    const u = await seedAdminWithShift();
+    await request(app).get('/v1/admin/leave/balances?asOf=2099-01-01').set(auth(u.accessToken));
+    const latest = await prisma.leaveLedgerEntry.findFirst({
+      where: { userId: u.userId, sourceKey: { startsWith: 'accrual:' } },
+      orderBy: { effectiveOn: 'desc' },
+    });
+    expect(latest?.effectiveOn.toISOString().slice(0, 7)).toBe(new Date().toISOString().slice(0, 7));
   });
 });

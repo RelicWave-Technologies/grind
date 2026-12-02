@@ -15,6 +15,7 @@ export {
 } from './repository';
 export {
   ensureAccruals,
+  ensureWorkspaceAccruals,
   toLeaveRequestDto,
   REQUEST_INCLUDE,
 } from './service';

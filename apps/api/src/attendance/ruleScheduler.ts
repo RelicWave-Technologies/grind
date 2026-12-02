@@ -1,6 +1,7 @@
 import { prisma } from '@grind/db';
 import { dateKeyInTimeZone } from '@grind/types';
 import { logger } from '../logger';
+import { ensureWorkspaceAccruals } from '../leave/service';
 import { reconcileMonthRules, resolveReportMonth } from '../reports/monthPerformanceData';
 
 /**
@@ -11,18 +12,30 @@ import { reconcileMonthRules, resolveReportMonth } from '../reports/monthPerform
  * approvals for its last days may still be arriving — and shortly after the
  * writes that change a verdict (`requestRuleReconcile`). The reconcile judges
  * days with the same inputs the month report reads, so the two cannot disagree.
+ *
+ * The same pass writes the month's leave credits first. They used to be
+ * written only when somebody opened a balance, so until then the month report
+ * showed no monthly leave for people nobody had looked at — and a rate changed
+ * this month only showed once a balance was read again.
  */
 
 const INTERVAL_MS = 30 * 60_000;
 
 async function reconcileAttendanceRulesOnce(nowMs = Date.now(), onlyWorkspaceId?: string): Promise<number> {
   const policies = await prisma.leavePolicy.findMany({
-    where: { attendanceRulesFrom: { not: null }, ...(onlyWorkspaceId ? { workspaceId: onlyWorkspaceId } : {}) },
+    where: onlyWorkspaceId ? { workspaceId: onlyWorkspaceId } : {},
     select: { workspaceId: true, attendanceRulesFrom: true, workspace: { select: { timezone: true } } },
   });
 
   let months = 0;
   for (const policy of policies) {
+    // Credits before rules: a day the rules charge is funded from the balance.
+    try {
+      await ensureWorkspaceAccruals(policy.workspaceId, nowMs);
+    } catch (err) {
+      logger.error({ err: String(err), workspaceId: policy.workspaceId }, 'leave accrual sweep failed');
+    }
+    if (!policy.attendanceRulesFrom) continue;
     const tz = policy.workspace.timezone;
     const users = await prisma.user.findMany({
       where: { workspaceId: policy.workspaceId, deactivatedAt: null },

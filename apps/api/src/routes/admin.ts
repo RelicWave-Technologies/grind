@@ -2028,6 +2028,15 @@ adminRouter.patch('/users/:id', requireCapability('people.manage'), async (req, 
         },
       });
     });
+    // A corrected birthday moves (or removes) this year's grant if it is in
+    // the month still running; write that now rather than at the next sweep.
+    if (data.birthDate !== undefined) {
+      await ensureAccruals({
+        workspaceId: req.scope.workspaceId,
+        userId: id,
+        asOf: dateKeyInTimeZone(Date.now(), req.scope.workspaceTimezone),
+      });
+    }
     res.json({
       ...updated,
       deactivatedAt: updated.deactivatedAt ? updated.deactivatedAt.toISOString() : null,
