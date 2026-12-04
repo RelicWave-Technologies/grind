@@ -18,7 +18,7 @@ import { lateLookup, loadAttendanceRuleContext } from '../attendance/ruleContext
 import { requireAccessToken } from '../middleware/auth';
 import { readMemoScope } from '../lib/readMemo';
 import { hideDisallowedActiveFields, policyFlagsForUser } from '../workspacePolicy/readScrub';
-import { attachScope, canReadEvidenceOf, requireCapability } from '../middleware/scope';
+import { attachScope, canCorrectAttendanceOf, canReadEvidenceOf, requireCapability } from '../middleware/scope';
 import {
   buildMemberReportApps,
   buildMemberReportDays,
@@ -40,7 +40,7 @@ import type { TimelineInvalidation } from '@grind/core';
 import { loadInvalidations, loadTimeline, withEntryMeta } from '../time';
 import type { RoleTitle } from '../scoring/presets';
 import { timesheetCalendarInputs } from '../leave';
-import { earnedParts, formatMonthPerformanceCsv, monthSheetResponse, payableDays, salaryCutDays, sheetCode } from '../reports/monthPerformance';
+import { earnedParts, formatMonthPerformanceCsv, leaveCounts, monthSheetResponse, payableDays, salaryCutDays, sheetCode } from '../reports/monthPerformance';
 import { monthPerformanceXlsx } from '../reports/monthPerformanceXlsx';
 import { loadMonthPerformanceReport, reconcileMonthRules, resolveReportMonth } from '../reports/monthPerformanceData';
 import { computeMonthPointers, storeMonthPointers } from '../reports/monthPointersData';
@@ -116,6 +116,7 @@ reportsRouter.get('/me', async (req, res, next) => {
         attendanceModeFor: rules.modeFor,
         fundedDaysFor: calendar.fundedDaysFor,
         punchFor: rules.punchFor,
+        earlyLogoutFor: rules.earlyLogoutFor,
         overrideFor,
         userId: req.user.sub,
         range,
@@ -126,7 +127,6 @@ reportsRouter.get('/me', async (req, res, next) => {
         screenshots: data.screenshots,
         shiftAssignments: data.shiftAssignments,
         lateGraceMinutes: rules.policy.lateGraceMinutes,
-        halfDayLateAfterMinute: rules.policy.halfDayLateAfterMinute,
         invalidations: data.invalidations,
         activityRoleTitle: data.activityRoleTitle,
         iconFor,
@@ -208,6 +208,7 @@ reportsRouter.get('/team/summary', requireCapability('reports.team.read'), async
         attendanceModeFor: rules.modeFor,
         fundedDaysFor: calendar.fundedDaysFor,
         punchFor: rules.punchFor,
+        earlyLogoutFor: rules.earlyLogoutFor,
         overrideFor,
         userId: user.id,
         range,
@@ -218,7 +219,6 @@ reportsRouter.get('/team/summary', requireCapability('reports.team.read'), async
         screenshots: [],
         shiftAssignments: data.shiftAssignments,
         lateGraceMinutes: rules.policy.lateGraceMinutes,
-        halfDayLateAfterMinute: rules.policy.halfDayLateAfterMinute,
         invalidations: data.invalidations,
       }));
     }
@@ -278,6 +278,7 @@ reportsRouter.get('/team/member', requireCapability('reports.team.read'), async 
       attendanceModeFor: rules.modeFor,
       fundedDaysFor: calendar.fundedDaysFor,
       punchFor: rules.punchFor,
+      earlyLogoutFor: rules.earlyLogoutFor,
       overrideFor,
       userId: target.user.id,
       range,
@@ -288,7 +289,6 @@ reportsRouter.get('/team/member', requireCapability('reports.team.read'), async 
       screenshots: data.screenshots,
       shiftAssignments: data.shiftAssignments,
       lateGraceMinutes: rules.policy.lateGraceMinutes,
-      halfDayLateAfterMinute: rules.policy.halfDayLateAfterMinute,
       invalidations: data.invalidations,
       activityRoleTitle: target.user.activityRoleTitle,
       iconFor,
@@ -301,6 +301,8 @@ reportsRouter.get('/team/member', requireCapability('reports.team.read'), async 
       member: buildTeamReportMember(target.user, days),
       approvals,
       profile,
+      canCorrect: canCorrectAttendanceOf(req, target.user.id),
+      canEdit: req.scope.editUserIds.includes(target.user.id),
     };
     res.json(response);
   } catch (err) {
@@ -375,12 +377,46 @@ async function monthPerformanceFor(req: Request) {
   if (!req.scope) return { status: 500 as const, error: 'scope_unresolved' };
   const range = resolveReportMonth(req.query as Record<string, unknown>, req.scope.workspaceTimezone);
   if ('error' in range) return { status: 400 as const, error: range.error };
-  const report = await loadMonthPerformanceReport({
-    workspaceId: req.scope.workspaceId,
-    userIds: [...req.scope.userIds, ...(await suspendedInScope(req, range.from))],
-    range,
+  const unit = await resolveUnitFilter(req.scope.workspaceId, req.query.unit);
+  if (unit === 'invalid') return { status: 400 as const, error: 'invalid_unit' };
+  let userIds = [...req.scope.userIds, ...(await suspendedInScope(req, range.from))];
+  if (unit) {
+    // Narrows the scope, never widens it: a manager picking a unit still gets
+    // only the people of their team who belong to it.
+    const inUnit = await prisma.user.findMany({
+      where: { id: { in: userIds }, unitId: unit.id },
+      select: { id: true },
+    });
+    userIds = inUnit.map((u) => u.id);
+  }
+  const report = await loadMonthPerformanceReport({ workspaceId: req.scope.workspaceId, userIds, range });
+  // One company's sheet carries that company's name in its header.
+  if (unit?.name) report.companyName = unit.name;
+  return { status: 200 as const, report, month: range.month, unitName: unit ? (unit.name ?? 'no-unit') : null };
+}
+
+/**
+ * `?unit=` on the month reports: a unit's name (EMIAC), case-insensitive, or
+ * `none` for people with no unit yet. Absent = everyone in scope.
+ */
+async function resolveUnitFilter(
+  workspaceId: string,
+  raw: unknown,
+): Promise<{ id: string | null; name: string | null } | null | 'invalid'> {
+  if (raw === undefined || raw === '') return null;
+  if (typeof raw !== 'string') return 'invalid';
+  if (raw.toLowerCase() === 'none') return { id: null, name: null };
+  const unit = await prisma.unit.findFirst({
+    where: { workspaceId, name: { equals: raw, mode: 'insensitive' } },
+    select: { id: true, name: true },
   });
-  return { status: 200 as const, report, month: range.month };
+  return unit ?? 'invalid';
+}
+
+/** 'month-performance-2026-10' or, for one unit, 'month-performance-EMIAC-2026-10'. */
+function monthFileName(result: { month: string; unitName: string | null }, ext: string): string {
+  const unit = result.unitName ? `${result.unitName.replace(/[^A-Za-z0-9_-]/gu, '')}-` : '';
+  return `month-performance-${unit}${result.month}.${ext}`;
 }
 
 /**
@@ -423,13 +459,14 @@ async function suspendedInScope(req: Request, from: string): Promise<string[]> {
  * arriving from Lark after somebody marked the day present — instead of
  * silently disagreeing with the calendar.
  */
-reportsRouter.put('/attendance-override', requireCapability('reports.team.read'), async (req, res, next) => {
+reportsRouter.put('/attendance-override', requireCapability('attendance.correct'), async (req, res, next) => {
   try {
     if (!req.user || !req.scope) return res.status(401).json({ error: 'unauthorized' });
     const parsed = SetAttendanceOverrideRequest.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'invalid_request', details: parsed.error.flatten() });
     const { userId, date, code, reason } = parsed.data;
-    if (!req.scope.userIds.includes(userId)) return res.status(403).json({ error: 'out_of_scope' });
+    // Who may change a day (editUserIds), not who may read it.
+    if (!req.scope.editUserIds.includes(userId)) return res.status(403).json({ error: 'out_of_scope' });
     // Nobody but an admin corrects their own attendance: a manager is in their
     // own scope, and marking your own LWA day present is exactly what this
     // must not allow.
@@ -495,12 +532,12 @@ reportsRouter.get('/attendance-override/history', requireCapability('reports.tea
 });
 
 /** Drop a correction, returning the day to whatever the report computes. */
-reportsRouter.delete('/attendance-override', requireCapability('reports.team.read'), async (req, res, next) => {
+reportsRouter.delete('/attendance-override', requireCapability('attendance.correct'), async (req, res, next) => {
   try {
     if (!req.user || !req.scope) return res.status(401).json({ error: 'unauthorized' });
     const parsed = ClearAttendanceOverrideRequest.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'invalid_request', details: parsed.error.flatten() });
-    if (!req.scope.userIds.includes(parsed.data.userId)) return res.status(403).json({ error: 'out_of_scope' });
+    if (!req.scope.editUserIds.includes(parsed.data.userId)) return res.status(403).json({ error: 'out_of_scope' });
     if (!req.scope.isAdmin && parsed.data.userId === req.user.sub) {
       return res.status(403).json({ error: 'self_override_forbidden' });
     }
@@ -632,7 +669,7 @@ reportsRouter.get('/month-performance.csv', requireCapability('reports.team.read
     const result = await monthPerformanceFor(req);
     if (result.status !== 200) return res.status(result.status).json({ error: result.error });
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="month-performance-${result.month}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${monthFileName(result, 'csv')}"`);
     res.send(formatMonthPerformanceCsv(result.report));
   } catch (err) {
     next(err);
@@ -660,6 +697,7 @@ reportsRouter.get('/attendance-exceptions', requireCapability('reports.team.read
           name: row.user.name,
           email: row.user.email,
           teamName: row.user.teamName,
+          unitName: row.user.unitName ?? null,
           date: day.date,
           tag: day.rule.tag,
           penaltyDays: day.rule.penaltyDays,
@@ -707,11 +745,12 @@ reportsRouter.get('/month-summary', requireCapability('reports.team.read'), asyn
         email: row.user.email,
         role: personOf.get(row.user.id)?.role ?? 'MEMBER',
         teamName: row.user.teamName,
+        unitName: row.user.unitName ?? null,
         mode: personOf.get(row.user.id)?.attendanceRuleMode ?? 'STANDARD',
         present: count('P'),
         halfDay: count('HD'),
-        pl: count('PL'),
-        leave: count('L'),
+        pl: leaveCounts(row.days).pl,
+        leave: leaveCounts(row.days).leave,
         lwa: count('LWA'),
         late: row.totals.lateDays,
         salaryCut: salaryCutDays(row.totals),
@@ -749,7 +788,7 @@ reportsRouter.get('/month-sheet', requireCapability('reports.self.read'), async 
       select: { id: true, role: true },
     });
     const roleOf = new Map(people.map((p) => [p.id, p.role]));
-    res.json(monthSheetResponse(result.report, (id) => roleOf.get(id) ?? 'MEMBER'));
+    res.json(monthSheetResponse(result.report, (id) => roleOf.get(id) ?? 'MEMBER', (id) => canCorrectAttendanceOf(req, id)));
   } catch (err) {
     next(err);
   }
@@ -761,7 +800,7 @@ reportsRouter.get('/month-performance.xlsx', requireCapability('reports.team.rea
     if (result.status !== 200) return res.status(result.status).json({ error: result.error });
     const buffer = await monthPerformanceXlsx(result.report);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="month-performance-${result.month}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${monthFileName(result, 'xlsx')}"`);
     res.send(buffer);
   } catch (err) {
     next(err);

@@ -5,9 +5,9 @@ import { useNavigate, useRouteContext, useSearch } from '@tanstack/react-router'
 import { Pencil, Check, X, UserPlus, UserMinus, UserCheck, Trash2, Users as UsersIcon } from 'lucide-react';
 import type { LaunchAtLoginState, LaunchOrigin } from '@grind/types';
 import { api, type ApiError } from '../lib/api';
-import { adminShiftsQuery, adminTeamsQuery, adminUsersQuery } from '../lib/queries';
-import { isAdmin, type Role } from '../lib/auth';
-import type { Team, Shift } from '../lib/types';
+import { adminShiftsQuery, adminTeamsQuery, adminUnitsQuery, adminUsersQuery } from '../lib/queries';
+import { hasCapability, isAdmin, type Role } from '../lib/auth';
+import type { Team, Shift, Unit } from '../lib/types';
 import { matchesSyncFilter, syncTag, type SyncFilter, type SyncHealth } from '../lib/syncHealth';
 import { personFacets, personSearchFields, useTableFilter } from '../lib/tableFilter';
 import {
@@ -62,6 +62,9 @@ interface AdminUser {
   avatarUrl: string | null;
   teamId: string | null;
   teamName: string | null;
+  /** Employer (EMIAC, MACOBS); null until an admin sets it. */
+  unitId?: string | null;
+  unitName?: string | null;
   managerId: string | null;
   managesTeamId: string | null;
   managesTeamName: string | null;
@@ -103,14 +106,17 @@ const SCOPE_LABEL: Record<UsersResponse['scope'], string> = {
   workspace: 'Entire workspace',
 };
 
-const ROLE_RANK: Record<Role, number> = { ADMIN: 0, MANAGER: 1, MEMBER: 2 };
-const EDITABLE_ROLES: Role[] = ['ADMIN', 'MEMBER'];
+const ROLE_RANK: Record<Role, number> = { ADMIN: 0, HR: 1, MANAGER: 2, MEMBER: 3 };
+/** Roles an admin hands out here; HR can only make someone a member. MANAGER comes from Teams. */
+const EDITABLE_ROLES: Role[] = ['ADMIN', 'HR', 'MEMBER'];
+const HR_EDITABLE_ROLES: Role[] = ['MEMBER'];
 
 // Role → fixed status taxonomy (§2): one hue per role, never the accent.
 const ROLE_STATUS: Record<Role, Status> = {
   ADMIN: 'warn',
   MANAGER: 'success',
   MEMBER: 'neutral',
+  HR: 'info',
 };
 
 const STATUS_FILTER = [
@@ -142,7 +148,9 @@ export function UsersScreen() {
   const { me } = useRouteContext({ from: '/authed' });
   const { sync: syncFilter } = useSearch({ from: '/authed/users' });
   const navigate = useNavigate();
-  const canEdit = isAdmin(me.role);
+  // Admins and HR run this page; HR never edits an admin or another HR.
+  const canEdit = hasCapability(me, 'people.manage');
+  const meIsAdmin = isAdmin(me.role);
   const qc = useQueryClient();
   const [showDeactivated, setShowDeactivated] = useState(false);
   const [inviting, setInviting] = useState(false);
@@ -154,6 +162,7 @@ export function UsersScreen() {
   // Only admins need the team + shift lists — pickers are hidden for everyone else.
   const teamsQ = useQuery({ ...adminTeamsQuery<{ teams: Team[] }>(), enabled: canEdit });
   const shiftsQ = useQuery({ ...adminShiftsQuery<{ shifts: Shift[] }>(), enabled: canEdit });
+  const unitsQ = useQuery({ ...adminUnitsQuery(), enabled: canEdit });
 
   const patch = useMutation({
     mutationFn: (vars: {
@@ -162,6 +171,7 @@ export function UsersScreen() {
         name: string;
         role: Role;
         teamId: string | null;
+        unitId: string | null;
         shiftId: string | null;
       }>;
     }) =>
@@ -318,6 +328,7 @@ export function UsersScreen() {
 
       {canEdit && inviting && (
         <InviteForm
+          inviterIsAdmin={meIsAdmin}
           onClose={() => setInviting(false)}
           onCreated={() => {
             setInviting(false);
@@ -357,7 +368,7 @@ export function UsersScreen() {
           <>
             <FilterBar
               filter={filter}
-              placeholder="Search name, email, team…"
+              placeholder="Search name, email, team, unit…"
               noun={{ one: 'person', other: 'people' }}
             />
             {filter.rows.length === 0 ? (
@@ -389,7 +400,7 @@ export function UsersScreen() {
                   <Th>Person</Th>
                   <Th>Role</Th>
                   <Th>Presence</Th>
-                  <Th>Team</Th>
+                  <Th>Team · Unit</Th>
                   <Th>Shift</Th>
                   {showDeviceHealth && <Th>Device</Th>}
                   {showDeviceHealth && <Th>Health</Th>}
@@ -405,12 +416,15 @@ export function UsersScreen() {
                     key={u.id}
                     user={u}
                     isSelf={u.id === me.id}
-                    canEdit={canEdit}
+                    canEdit={canEdit && (meIsAdmin || (u.role !== 'ADMIN' && u.role !== 'HR'))}
+                    canDelete={meIsAdmin}
+                    roleOptions={meIsAdmin ? EDITABLE_ROLES : HR_EDITABLE_ROLES}
                     colSpan={colSpan}
                     showDeviceHealth={showDeviceHealth}
                     showSync={showSync}
                     teams={teamsQ.data?.teams ?? []}
                     teamName={u.teamName ?? '—'}
+                    units={unitsQ.data?.units ?? []}
                     shifts={shiftsQ.data?.shifts ?? []}
                     shiftName={shiftName(u.shiftId)}
                     busy={
@@ -465,6 +479,7 @@ interface RowProps {
   showSync: boolean;
   teams: Team[];
   teamName: string;
+  units: Unit[];
   shifts: Shift[];
   shiftName: string;
   busy: boolean;
@@ -473,6 +488,7 @@ interface RowProps {
     name: string;
     role: Role;
     teamId: string | null;
+    unitId: string | null;
     shiftId: string | null;
     birthDate: string | null;
   }>) => void;
@@ -480,6 +496,10 @@ interface RowProps {
   onReactivate: () => void;
   onActivate: () => void;
   onDelete: () => void;
+  /** Hard delete is an admin's alone. */
+  canDelete: boolean;
+  /** Roles this viewer may hand out (HR: member only). */
+  roleOptions: Role[];
 }
 
 function PersonRow({
@@ -491,6 +511,7 @@ function PersonRow({
   showSync,
   teams,
   teamName,
+  units,
   shifts,
   shiftName,
   busy,
@@ -500,11 +521,14 @@ function PersonRow({
   onReactivate,
   onActivate,
   onDelete,
+  canDelete,
+  roleOptions,
 }: RowProps) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(user.name);
   const [role, setRole] = useState<Role>(user.role === 'MANAGER' ? 'MEMBER' : user.role);
   const [teamId, setTeamId] = useState<string>(user.teamId ?? '');
+  const [unitId, setUnitId] = useState<string>(user.unitId ?? '');
   const [shiftId, setShiftId] = useState<string>(user.shiftId ?? '');
   const [birthDate, setBirthDate] = useState<string>(user.birthDate ?? '');
 
@@ -513,6 +537,7 @@ function PersonRow({
       name: string;
       role: Role;
       teamId: string | null;
+      unitId: string | null;
       shiftId: string | null;
       birthDate: string | null;
     }> = {};
@@ -520,6 +545,8 @@ function PersonRow({
     if (user.role !== 'MANAGER' && role !== user.role) next.role = role;
     const nextTeam = teamId === '' ? null : teamId;
     if (nextTeam !== (user.teamId ?? null)) next.teamId = nextTeam;
+    const nextUnit = unitId === '' ? null : unitId;
+    if (nextUnit !== (user.unitId ?? null)) next.unitId = nextUnit;
     const nextShift = shiftId === '' ? null : shiftId;
     if (nextShift !== (user.shiftId ?? null)) next.shiftId = nextShift;
     // An emptied field clears the date rather than being ignored, so a wrong
@@ -535,12 +562,14 @@ function PersonRow({
     setName(user.name);
     setRole(user.role === 'MANAGER' ? 'MEMBER' : user.role);
     setTeamId(user.teamId ?? '');
+    setUnitId(user.unitId ?? '');
     setShiftId(user.shiftId ?? '');
   }
 
   const isDeactivated = user.deactivatedAt !== null;
   const isPending = !isDeactivated && user.provisioningStatus === 'PENDING';
-  const teamLockedByManagement = user.role === 'MANAGER' && Boolean(user.managesTeamId);
+  // A manager — or an HR who manages a team — stays on the team they manage.
+  const teamLockedByManagement = (user.role === 'MANAGER' || user.role === 'HR') && Boolean(user.managesTeamId);
   const presence = userPresence(user);
 
   const joined = joinedDateLabel(user.createdAt);
@@ -585,7 +614,7 @@ function PersonRow({
               <Tag status={ROLE_STATUS[user.role]}>{user.role}</Tag>
             ) : (
               <Select value={role} onChange={(e) => setRole(e.target.value as Role)} aria-label="Role">
-                {EDITABLE_ROLES.map((r) => (
+                {roleOptions.map((r) => (
                   <option key={r} value={r}>
                     {r}
                   </option>
@@ -620,9 +649,20 @@ function PersonRow({
                 ))}
               </Select>
               {teamLockedByManagement && <span className="ui-t-small ui-ink-3">Locked to managed team</span>}
+              <Select value={unitId} onChange={(e) => setUnitId(e.target.value)} aria-label="Unit">
+                <option value="">— no unit —</option>
+                {units.map((un) => (
+                  <option key={un.id} value={un.id}>
+                    {un.name}
+                  </option>
+                ))}
+              </Select>
             </span>
           ) : (
-            teamName
+            <span className="usr-role-stack">
+              {teamName}
+              {user.unitName && <span className="ui-t-small ui-ink-3">{user.unitName}</span>}
+            </span>
           )}
         </Td>
 
@@ -752,7 +792,7 @@ function PersonRow({
                       it sits to the left. This one opens a dialog rather than a
                       confirm() because it has to show what will be destroyed
                       before anybody agrees to destroy it. */}
-                  {!isSelf && (
+                  {!isSelf && canDelete && (
                     <IconButton
                       icon={<Trash2 size={14} strokeWidth={1.9} />}
                       aria-label="Delete permanently"
@@ -973,7 +1013,7 @@ function accessibilityPermissionTag(user: AdminUser): { label: string; status: S
 // Invite form — a calm Card above the roster. Escape cancels the email field,
 // errors render in a Banner. Same mutation + contract.
 
-function InviteForm({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+function InviteForm({ onClose, onCreated, inviterIsAdmin }: { onClose: () => void; onCreated: () => void; inviterIsAdmin: boolean }) {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [role, setRole] = useState<Role>('MEMBER');
@@ -1031,8 +1071,8 @@ function InviteForm({ onClose, onCreated }: { onClose: () => void; onCreated: ()
         <Field label="Role">
           <Select value={role} onChange={(e) => setRole(e.target.value as Role)}>
             <option value="MEMBER">MEMBER</option>
-            <option value="MANAGER">MANAGER</option>
-            <option value="ADMIN">ADMIN</option>
+            {inviterIsAdmin && <option value="HR">HR</option>}
+            {inviterIsAdmin && <option value="ADMIN">ADMIN</option>}
           </Select>
         </Field>
         <div className="usr-invite-actions">

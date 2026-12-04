@@ -10,6 +10,7 @@ import {
   monthOf,
   nextMonth,
   firstOfMonth,
+  openMonthCorrections,
   type LeaveLedgerEntry,
 } from './ledger';
 
@@ -290,5 +291,73 @@ describe('the birthday grant', () => {
     expect(projectBalance(entries, undefined, '2026-08-01').balanceDays).toBe(2);
     // ...and is not yet in a balance taken before the birthday.
     expect(projectBalance(entries, '2026-09-21', '2026-08-01').balanceDays).toBe(1);
+  });
+});
+
+describe('openMonthCorrections — this month follows the settings', () => {
+  const due = (asOf: string, rate = 1, joinedOn = '2026-07-04') =>
+    accrualsDue({ userId: 'u1', joinedOn, asOf, policy: { ...POLICY, monthlyAccrualDays: rate } });
+  const credit = (id: string, month: string, days: number) => ({
+    id, sourceKey: accrualSourceKey('u1', month), days, effectiveOn: `${month}-01`,
+  });
+
+  it('rewrites this month when the rate was raised after it was credited', () => {
+    // The 1 Dec credit was written at 1; the rate became 2 on 2 Dec.
+    const fix = openMonthCorrections({
+      written: [credit('dec', '2026-12', 1)],
+      due: due('2026-12-02', 2),
+      openMonth: '2026-12',
+    });
+    expect(fix).toEqual({ update: [{ id: 'dec', days: 2, effectiveOn: '2026-12-01' }], remove: [] });
+  });
+
+  it('never touches a closed month, even at an old rate', () => {
+    const fix = openMonthCorrections({
+      written: [credit('nov', '2026-11', 1), credit('dec', '2026-12', 2)],
+      due: due('2026-12-02', 2),
+      openMonth: '2026-12',
+    });
+    expect(fix).toEqual({ update: [], remove: [] });
+  });
+
+  it('removes a credit dated after this month', () => {
+    const fix = openMonthCorrections({
+      written: [credit('dec', '2026-12', 1), credit('jan', '2027-01', 1)],
+      due: due('2026-12-02'),
+      openMonth: '2026-12',
+    });
+    expect(fix).toEqual({ update: [], remove: ['jan'] });
+  });
+
+  it('removes this month when the joining date moved past it', () => {
+    const fix = openMonthCorrections({
+      written: [credit('dec', '2026-12', 1)],
+      due: due('2026-12-02', 1, '2027-01-05'),
+      openMonth: '2026-12',
+    });
+    expect(fix.remove).toEqual(['dec']);
+  });
+
+  it('removes this month when the rate became zero', () => {
+    const fix = openMonthCorrections({
+      written: [credit('dec', '2026-12', 1)],
+      due: due('2026-12-02', 0),
+      openMonth: '2026-12',
+    });
+    expect(fix.remove).toEqual(['dec']);
+  });
+
+  it('moves a birthday corrected within this month, and drops one cleared', () => {
+    const written = [{ id: 'b', sourceKey: birthdaySourceKey('u1', 2026), days: 1, effectiveOn: '2026-12-01' }];
+    const moved = birthdayAccrualsDue({ userId: 'u1', birthDate: '1999-12-02', joinedOn: '2026-07-04', asOf: '2026-12-02', days: 1 });
+    expect(openMonthCorrections({ written, due: moved, openMonth: '2026-12' }).update)
+      .toEqual([{ id: 'b', days: 1, effectiveOn: '2026-12-02' }]);
+    expect(openMonthCorrections({ written, due: [], openMonth: '2026-12' }).remove).toEqual(['b']);
+  });
+
+  it('leaves a birthday grant whose new date falls in a closed month', () => {
+    const written = [{ id: 'b', sourceKey: birthdaySourceKey('u1', 2026), days: 1, effectiveOn: '2026-12-01' }];
+    const movedBack = birthdayAccrualsDue({ userId: 'u1', birthDate: '1999-09-10', joinedOn: '2026-07-04', asOf: '2026-12-02', days: 1 });
+    expect(openMonthCorrections({ written, due: movedBack, openMonth: '2026-12' })).toEqual({ update: [], remove: [] });
   });
 });

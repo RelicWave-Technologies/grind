@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
+import ExcelJS from 'exceljs';
 import { prisma } from '@grind/db';
 import { ulid } from 'ulid';
 import { buildApp } from '../src/app';
@@ -220,6 +221,97 @@ describe('attendance rules — the month report', () => {
     expect(balance.balanceDays).toBe(1 + charged);
   });
 
+  it('judges a day with an approved early log-out on 6h / 3h', async () => {
+    const s = await seed();
+    // 1 Sep: 6h 30m — short on 7h. 2 Sep: 2h — short of even half a day.
+    await work(s.member.id, '2026-09-01', 6.5, '09:00');
+    await punch(s.ws.id, s.member.id, '2026-09-01', '09:00');
+    await work(s.member.id, '2026-09-02', 2, '09:00');
+    await punch(s.ws.id, s.member.id, '2026-09-02', '09:00');
+    let { day } = await september(s);
+    expect(day('2026-09-01')).toMatchObject({ rule: { tag: 'SHORT_DAY' } });
+    expect((await ruleLines(s.member.id)).get('2026-09-01')).toBe(-0.5);
+
+    const approve = (date: string, status: 'APPROVED' | 'REJECTED') =>
+      prisma.earlyLogoutRequest.create({
+        data: {
+          workspaceId: s.ws.id,
+          userId: s.member.id,
+          date: new Date(`${date}T00:00:00Z`),
+          reason: 'Hospital',
+          status,
+          larkInstanceCode: `early-${ulid()}`,
+        },
+      });
+    await approve('2026-09-01', 'APPROVED');
+    await approve('2026-09-02', 'APPROVED');
+    ({ day } = await september(s));
+    // Over 6h with permission to leave: a full day, and the charge is gone.
+    expect(day('2026-09-01')).toMatchObject({ code: 'P', rule: null });
+    expect((await ruleLines(s.member.id)).has('2026-09-01')).toBe(false);
+    // Under 3h is still a full day of leave, now judged against 3h.
+    expect(day('2026-09-02')).toMatchObject({ rule: { tag: 'UNDER_MIN', minMinutes: 180 } });
+
+    // Every report says why: the month sheet's Why row…
+    const { report } = await september(s);
+    expect(day('2026-09-01').earlyLogout).toBe(true);
+    expect(sheetWhy(report, day('2026-09-01'))).toBe('early out');
+    expect(sheetWhy(report, day('2026-09-02'))).toBe('<3h · early out');
+    expect(day('2026-09-03').earlyLogout).toBe(false);
+
+    // …the member report's day rows…
+    const auth = { Authorization: `Bearer ${s.adminToken}` };
+    const params = new URLSearchParams({ userId: s.member.id, from: '2026-09-01', to: '2026-09-03', tz: 'Asia/Kolkata' });
+    const member = await request(app).get(`/v1/reports/team/member?${params.toString()}`).set(auth);
+    expect(member.status).toBe(200);
+    const flags = (member.body.member.days as Array<{ date: string; earlyLogout?: boolean }>).map((d) => [d.date, d.earlyLogout]);
+    expect(flags).toEqual([['2026-09-01', true], ['2026-09-02', true], ['2026-09-03', false]]);
+
+    // …the leave calendar…
+    const cal = await request(app).get('/v1/leave/calendar?from=2026-09-01&to=2026-09-30').set(auth);
+    expect(cal.status).toBe(200);
+    expect(cal.body.earlyLogout).toEqual({ [s.member.id]: ['2026-09-01', '2026-09-02'] });
+
+    // …and the Excel workbook: the grid's Why row, and the legend that explains it.
+    const xlsx = await request(app)
+      .get('/v1/reports/month-performance.xlsx?month=2026-09')
+      .set(auth)
+      .buffer(true)
+      .parse((r, cb) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(xlsx.status).toBe(200);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(xlsx.body as Buffer);
+    const texts: string[] = [];
+    book.eachSheet((sheet) => sheet.eachRow((row) => row.eachCell((cell) => texts.push(String(cell.value ?? '')))));
+    expect(texts).toContain('early out');
+    expect(texts).toContain('<3h · early out');
+    expect(texts.some((t) => t.startsWith('Left early with an approved Lark Early Log-Out Request'))).toBe(true);
+    // The legend no longer pairs a short day with a late number: one cut a day.
+    expect(texts).not.toContain('<7h · late 2');
+  });
+
+  it('ignores an early log-out that was not approved', async () => {
+    const s = await seed();
+    await work(s.member.id, '2026-09-01', 6.5, '09:00');
+    await punch(s.ws.id, s.member.id, '2026-09-01', '09:00');
+    await prisma.earlyLogoutRequest.create({
+      data: {
+        workspaceId: s.ws.id,
+        userId: s.member.id,
+        date: new Date('2026-09-01T00:00:00Z'),
+        reason: 'Hospital',
+        status: 'REJECTED',
+        larkInstanceCode: `early-${ulid()}`,
+      },
+    });
+    const { day } = await september(s);
+    expect(day('2026-09-01')).toMatchObject({ rule: { tag: 'SHORT_DAY', minMinutes: 420 } });
+  });
+
   it('follows the facts when they change: a late approval removes the charge', async () => {
     const s = await seed();
     await seedWeek(s);
@@ -342,19 +434,71 @@ describe('attendance rules — late arrivals', () => {
     expect(day('2026-09-04')).toMatchObject({ code: 'P', rule: null });
     expect(day('2026-09-05')).toMatchObject({ rule: { tag: 'LATE', penaltyDays: 0.5 } });
     expect(day('2026-09-07')).toMatchObject({ rule: { tag: 'LATE', penaltyDays: 0.5 } });
-    expect(day('2026-09-08')).toMatchObject({ late: 7, rule: { tag: 'SHORT_DAY', penaltyDays: 0.5 } });
+    // The short day is the short-day rule's one cut, and not a late arrival.
+    expect(day('2026-09-08')).toMatchObject({ late: null, rule: { tag: 'SHORT_DAY', penaltyDays: 0.5 } });
     expect(day('2026-09-09')).toMatchObject({ late: null, code: 'P', rule: null });
-    expect(row.totals.lateDays).toBe(7);
-    // The Why row keeps the late count running on a day another rule cut.
+    expect(row.totals.lateDays).toBe(6);
     const { report } = await september(s);
     expect(sheetWhy(report, day('2026-09-04'))).toBe('late 4');
-    expect(sheetWhy(report, day('2026-09-08'))).toBe('<7h · late 7');
+    expect(sheetWhy(report, day('2026-09-08'))).toBe('<7h');
 
     const lines = await ruleLines(s.member.id);
     expect(lines.get('2026-09-05')).toBe(-0.5);
     expect(lines.get('2026-09-07')).toBe(-0.5);
     expect(lines.get('2026-09-08')).toBe(-0.5);
     expect(lines.has('2026-09-04')).toBe(false);
+  });
+
+  it('does not spend a free late arrival on a day another rule already cut', async () => {
+    const s = await seed();
+    // Late AND short on the 1st: the short day is the cut, and it must not
+    // use up one of the four free late arrivals.
+    await work(s.member.id, '2026-09-01', 5, '09:55');
+    await punch(s.ws.id, s.member.id, '2026-09-01');
+    const lateDays = ['2026-09-02', '2026-09-03', '2026-09-04', '2026-09-05', '2026-09-07'];
+    for (const date of lateDays) {
+      await work(s.member.id, date, 8, '09:55');
+      await punch(s.ws.id, s.member.id, date);
+    }
+
+    const { day, row } = await september(s);
+    expect(day('2026-09-01')).toMatchObject({ late: null, rule: { tag: 'SHORT_DAY', penaltyDays: 0.5 } });
+    expect(lateDays.map((d) => day(d).late)).toEqual([1, 2, 3, 4, 5]);
+    // The fourth late arrival is still free; only the fifth costs half a day.
+    expect(day('2026-09-05')).toMatchObject({ code: 'P', rule: null });
+    expect(day('2026-09-07')).toMatchObject({ rule: { tag: 'LATE', penaltyDays: 0.5 } });
+    expect(row.totals.lateDays).toBe(5);
+
+    const lines = await ruleLines(s.member.id);
+    expect(lines.get('2026-09-01')).toBe(-0.5);
+    expect(lines.has('2026-09-05')).toBe(false);
+    expect(lines.get('2026-09-07')).toBe(-0.5);
+  });
+
+  it('does not count a punch on an approved WFH day as a late arrival', async () => {
+    const s = await seed();
+    const lateDays = ['2026-09-01', '2026-09-02', '2026-09-03', '2026-09-04', '2026-09-05'];
+    for (const date of lateDays) {
+      await work(s.member.id, date, 8, '09:55');
+      await punch(s.ws.id, s.member.id, date);
+    }
+    // Approved WFH on the 3rd, but dropped by the office in the evening.
+    await prisma.wfhRequest.create({
+      data: {
+        workspaceId: s.ws.id,
+        userId: s.member.id,
+        startDate: new Date('2026-09-03T00:00:00Z'),
+        endDate: new Date('2026-09-03T00:00:00Z'),
+        reason: 'Illness',
+        status: 'APPROVED',
+        larkInstanceCode: `wfh-${ulid()}`,
+      },
+    });
+
+    const { day } = await september(s);
+    expect(lateDays.map((d) => day(d).late)).toEqual([1, 2, null, 3, 4]);
+    // Four lates, so nothing charged: without the WFH the 5th would be cut.
+    expect(day('2026-09-05')).toMatchObject({ code: 'P', rule: null });
   });
 
   it('gives everyone the policy grace, even on a shift whose own buffer is 0', async () => {
@@ -427,7 +571,7 @@ describe('attendance rules — late arrivals', () => {
   // so a punch-in after it is late — no grace — and Start reads Late on the
   // same day the sheet counts it. Tracked work starts at 14:20 both days: the
   // door decides.
-  it('on a first-half leave day counts a punch-in after 14:00 as late, with no grace', async () => {
+  it('never counts a half-day leave day late, however late the punch', async () => {
     const s = await seed();
     for (const [date, punchIn] of [['2026-09-01', '13:55'], ['2026-09-02', '14:10']] as const) {
       await prisma.leaveRequest.create({
@@ -448,7 +592,7 @@ describe('attendance rules — late arrivals', () => {
 
     const { day } = await september(s);
     expect(day('2026-09-01').late).toBeNull();
-    expect(day('2026-09-02').late).toBe(1);
+    expect(day('2026-09-02').late).toBeNull();
 
     const params = new URLSearchParams({ userId: s.member.id, from: '2026-09-01', to: '2026-09-02', tz: 'Asia/Kolkata' });
     const res = await request(app)
@@ -458,7 +602,7 @@ describe('attendance rules — late arrivals', () => {
     const status = (res.body.member.days as Array<{ date: string; shiftStatus: string }>).map((d) => [d.date, d.shiftStatus]);
     expect(status).toEqual([
       ['2026-09-01', 'on_time'],
-      ['2026-09-02', 'late'],
+      ['2026-09-02', 'on_time'],
     ]);
   });
 
@@ -517,7 +661,7 @@ describe('attendance rules — late arrivals', () => {
     expect((await september(s)).day('2026-09-02').late).toBeNull();
   });
 
-  it('is never late on a holiday or before 14:00 on first-half leave; late by the door, not the tracker', async () => {
+  it('is never late on a holiday or a half-day leave day; late by the door, not the tracker', async () => {
     const s = await seed();
     await prisma.companyHoliday.create({ data: { workspaceId: s.ws.id, date: new Date('2026-09-01T00:00:00Z'), name: 'Holiday' } });
     await work(s.member.id, '2026-09-01', 8, '11:00');
@@ -644,10 +788,12 @@ describe('attendance rules — HTTP surfaces', () => {
     const block = lines.slice(memberAt);
     const status = block.find((l) => l.startsWith('Status,'));
     const why = block.find((l) => l.startsWith('Why,'));
-    expect(status?.split(',').slice(1, 9)).toEqual(['P', 'HD', 'L', 'L', 'P', 'WO', 'LWA', 'LWA']);
+    // The 3rd is a full day the last half day of balance paid half of: ½PL.
+    expect(status?.split(',').slice(1, 9)).toEqual(['P', 'HD', '½PL', 'L', 'P', 'WO', 'LWA', 'LWA']);
     // The 1st is a late arrival that costs nothing yet: shown so the count is
-    // visible. The 2nd and 3rd were late too, shown beside the hours cut.
-    expect(why?.split(',').slice(1, 9)).toEqual(['late 1', '<7h · late 2', '<3.5h · late 3', 'WFH', '', '', 'no leave', 'unapproved']);
+    // visible. The 2nd and 3rd were late too, but the hours rule is their one
+    // cut, so they are not counted as late arrivals.
+    expect(why?.split(',').slice(1, 9)).toEqual(['late 1', '<7h', '<3.5h', 'WFH', '', '', 'no leave', 'unapproved']);
     expect(block[0]).toContain('Payable Days');
 
     const xlsx = await request(app).get('/v1/reports/month-performance.xlsx?month=2026-09').set(auth);

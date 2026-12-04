@@ -1,9 +1,16 @@
 import { prisma } from '@grind/db';
-import { dateKeyInTimeZone, dateKeysBetween, isValidTimeZone, localDayWindowInTimeZone, type DayStatus } from '@grind/types';
+import {
+  dateKeyInTimeZone,
+  dateKeysBetween,
+  isValidTimeZone,
+  localDayWindowInTimeZone,
+  minimumsOn,
+  type DayStatus,
+} from '@grind/types';
 import { loadAttendanceRuleContext, type AttendanceRuleContext } from '../attendance/ruleContext';
 import { reconcileRuleLedger, verdictKey, type RuleVerdicts } from '../attendance/ruleLedger';
 import { timesheetCalendarInputs } from '../leave';
-import { loadTimeline } from '../time';
+import { loadTimelineShared } from '../time';
 import { accrualStartDate, loadBalances } from '../leave/repository';
 import {
   buildMonthPerformance,
@@ -58,9 +65,11 @@ interface MonthInputs {
   userIds: string[];
   companyName: string;
   calendarInput: { workspaceId: string; tz: string; userIds: string[]; from: string; to: string };
-  overrides: Array<{ userId: string; date: Date; code: DayOverride['code']; computedCode: DayOverride['computedCode'] }>;
+  overrides: Array<{ userId: string; date: Date; code: DayOverride['code']; computedCode: DayOverride['computedCode']; reason: string }>;
   /** Counted milliseconds (work, meetings, approved manual; invalidated excluded). */
   trackedMsFor: (userId: string, date: string) => number;
+  /** The approved manual part of `trackedMsFor`. */
+  manualMsFor: (userId: string, date: string) => number;
   rules: AttendanceRuleContext;
   /** The Working Calendar over the month (see `timesheetCalendarInputs`). */
   calendar: Awaited<ReturnType<typeof timesheetCalendarInputs>>;
@@ -99,6 +108,7 @@ async function loadMonthInputs(input: {
           select: {
             id: true, name: true, email: true, joinedOn: true, createdAt: true, deactivatedAt: true,
             team: { select: { name: true } },
+            unit: { select: { name: true } },
           },
           orderBy: [{ name: 'asc' }, { email: 'asc' }],
         }),
@@ -109,6 +119,7 @@ async function loadMonthInputs(input: {
     name: u.name,
     email: u.email,
     teamName: u.team?.name ?? null,
+    unitName: u.unit?.name ?? null,
     // The leave balance's own start (see loadWorkingCalendar's accrualStartFor).
     startDate: accrualStartDate(u, range.tz),
     endDate: u.deactivatedAt ? dateKeyInTimeZone(u.deactivatedAt, range.tz) : null,
@@ -127,13 +138,13 @@ async function loadMonthInputs(input: {
   // here cannot disagree with the hours anywhere else.
   // One round: none of these needs another's rows.
   const [timeline, overrides, rules, calendar, balances] = await Promise.all([
-    loadTimeline({ userIds, from: range.from, to: range.to, tz: range.tz, now: new Date(nowMs) }),
+    loadTimelineShared({ userIds, from: range.from, to: range.to, tz: range.tz, now: new Date(nowMs) }),
     userIds.length === 0 ? [] : prisma.attendanceOverride.findMany({
       where: {
         userId: { in: userIds },
         date: { gte: new Date(`${range.from}T00:00:00Z`), lte: new Date(`${range.to}T00:00:00Z`) },
       },
-      select: { userId: true, date: true, code: true, computedCode: true },
+      select: { userId: true, date: true, code: true, computedCode: true, reason: true },
     }),
     loadAttendanceRuleContext({ ...calendarInput, nowMs }),
     timesheetCalendarInputs(calendarInput),
@@ -147,10 +158,33 @@ async function loadMonthInputs(input: {
     calendarInput,
     overrides,
     trackedMsFor: (userId, date) => timeline.bucket(userId, date).counted,
+    manualMsFor: (userId, date) => timeline.bucket(userId, date).manual,
     rules,
     calendar,
     balances,
     nowMs,
+  };
+}
+
+/**
+ * The minimums as the month's sheet should state them: the ones in force on
+ * its last day, and the earlier pair when they changed partway through.
+ */
+function monthMinimums(
+  policy: AttendanceRuleContext['policy'],
+  range: ResolvedReportMonth,
+): { fullDay: number; halfDay: number; minimumsChange?: { from: string; fullDay: number; halfDay: number } } {
+  const end = minimumsOn(range.to, policy, policy.minimumsHistory);
+  const start = minimumsOn(range.from, policy, policy.minimumsHistory);
+  const changeFrom = policy.minimumsHistory.find((e) => e.until > range.from && e.until <= range.to)?.until;
+  const changed = changeFrom !== undefined &&
+    (start.fullDayMinMinutes !== end.fullDayMinMinutes || start.halfDayMinMinutes !== end.halfDayMinMinutes);
+  return {
+    fullDay: end.fullDayMinMinutes,
+    halfDay: end.halfDayMinMinutes,
+    ...(changed
+      ? { minimumsChange: { from: changeFrom, fullDay: start.fullDayMinMinutes, halfDay: start.halfDayMinMinutes } }
+      : {}),
   };
 }
 
@@ -172,6 +206,7 @@ function monthVerdicts(
         date,
         dayStatusFor(userId, date),
         Math.round(m.trackedMsFor(userId, date) / 60_000),
+        (other) => Math.round(m.trackedMsFor(userId, other) / 60_000),
       );
       if (verdict) verdicts.set(verdictKey(userId, date), verdict);
     }
@@ -238,7 +273,7 @@ export async function loadMonthPerformanceReport(input: {
   // Read-only: the ledger lines the rules wrote are whatever the last
   // reconcile left (see `reconcileMonthRules`), and the calendar prices the
   // month from them.
-  const { reportUsers, overrides, trackedMsFor, rules, nowMs, calendar, balances } = m;
+  const { reportUsers, overrides, trackedMsFor, manualMsFor, rules, nowMs, calendar, balances } = m;
   const overrideIndex = new Map<string, DayOverride>();
   for (const o of overrides) {
     // A DATE column reads back as an epoch-anchored Date; no timezone applies.
@@ -246,6 +281,7 @@ export async function loadMonthPerformanceReport(input: {
     overrideIndex.set(`${o.userId}|${date}`, {
       code: o.code,
       computedCode: o.computedCode,
+      reason: o.reason,
       // The correction says the day was leave; this says how much of it the
       // balance paid for. Same walk that answers it for leave filed in Lark.
       fundedDays: calendar.fundedDaysFor(o.userId, date),
@@ -261,6 +297,7 @@ export async function loadMonthPerformanceReport(input: {
     users: reportUsers,
     dayStatusFor: calendar.dayStatusFor,
     trackedMsFor,
+    manualMsFor,
     punchFor: rules.punchFor,
     overrideFor,
     balanceFor: (userId) => balances[userId]?.balanceDays,
@@ -269,14 +306,14 @@ export async function loadMonthPerformanceReport(input: {
     ruleFor: rules.enabled ? rules.judge : undefined,
     fundedDaysFor: calendar.fundedDaysFor,
     lateOrdinalFor: rules.enabled ? rules.lateOrdinalFor : undefined,
+    earlyLogoutFor: rules.enabled ? rules.earlyLogoutFor : undefined,
     rulesFrom: rules.enabled ? rules.policy.from : null,
     ruleMinutes: rules.enabled
       ? {
-          fullDay: rules.policy.fullDayMinMinutes,
-          halfDay: rules.policy.halfDayMinMinutes,
           lateAllowed: rules.policy.lateAllowedPerMonth,
           lateGrace: rules.policy.lateGraceMinutes,
-          halfDayLateAfter: rules.policy.halfDayLateAfterMinute,
+          ...monthMinimums(rules.policy, range),
+          sandwichFrom: rules.policy.sandwichFrom && rules.policy.sandwichFrom <= range.to ? rules.policy.sandwichFrom : null,
         }
       : null,
     generatedAtMs: nowMs,

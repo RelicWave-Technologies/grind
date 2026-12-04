@@ -5,8 +5,11 @@ import { buildApp } from './app';
 import { startCardCallback } from './lark';
 import { startLarkTokenRefreshScheduler } from './lark/refreshScheduler';
 import { startAttendanceRulesScheduler } from './attendance/ruleScheduler';
-import { startLarkLeaveIngest, startLarkWfhIngest } from './leave';
+import { startLarkEarlyLogoutIngest, startLarkLeaveIngest, startLarkWfhIngest } from './leave';
 import { startManualTimeLarkOutboxWorker } from './manualTime/larkOutbox';
+import { startAccessRequestLarkOutboxWorker } from './access/larkOutbox';
+import { startTicketOutboxWorker } from './tickets/outbox';
+import { startTicketScheduler } from './tickets/reminders';
 import { startScreenshotRetentionScheduler } from './screenshots/retention';
 import { startTesterOpsSchedulers } from './testerOps/scheduler';
 import { startTimerLifecycleScheduler } from './timeLifecycle';
@@ -22,10 +25,16 @@ const server = app.listen(port, () => {
   // No-op when Lark isn't configured.
   startCardCallback();
   startManualTimeLarkOutboxWorker();
+  startAccessRequestLarkOutboxWorker();
+  // Support tickets: Lark cards and notices, then reminders, digest and auto-close.
+  startTicketOutboxWorker();
+  startTicketScheduler();
   // Mirrors leave decided in Lark into Timo; no-op without an approval code.
   startLarkLeaveIngest();
   // Mirrors Lark "Work From Home Request" decisions; no-op without a code.
   startLarkWfhIngest();
+  // Mirrors Lark "Early Log-Out Request" decisions; no-op without a code.
+  startLarkEarlyLogoutIngest();
   // Keeps the attendance rules' leave charges current between report loads.
   startAttendanceRulesScheduler();
   startLarkTokenRefreshScheduler();

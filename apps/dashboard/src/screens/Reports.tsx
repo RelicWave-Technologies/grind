@@ -53,6 +53,9 @@ import {
   ATTENDANCE_RULE_LABEL,
   ATTENDANCE_RULE_SHORT,
   DISPLAY_DAY_LABEL,
+  EARLY_LOGOUT_FULL_DAY_MINUTES,
+  displayCodeSlug,
+  EARLY_LOGOUT_HALF_DAY_MINUTES,
   attendanceOverrideShape,
   displayDayCode,
   type DisplayDayCode,
@@ -77,8 +80,10 @@ import type {
 } from '../lib/types';
 import { myReportQuery, reportQueryKeys, teamReportSummaryQuery } from '../lib/queries';
 import { personFacets, personSearchFields, useTableFilter } from '../lib/tableFilter';
+import { useTableSort } from '../lib/tableSort';
 import { DayRibbon } from '../components/DayRibbon';
 import { MonthSheetView } from './MonthSheet';
+import { UnitPicker } from '../components/UnitPicker';
 import { ActivityHeatmap } from '../components/ActivityHeatmap';
 import { AppIcon } from '../components/AppIcon';
 import {
@@ -164,6 +169,7 @@ export function ReportsScreen() {
   const reportMonth = to.slice(0, 7);
 
   const monthReport = useMonthReportDownload();
+  const [downloadUnit, setDownloadUnit] = useState('');
 
   // Everyone opens on the month sheet — scoped by the API to whom they may see:
   // a member sees their own block, a manager their team, an admin everyone.
@@ -284,11 +290,13 @@ export function ReportsScreen() {
               onChange={applyCalendarRange}
             />
             {/* The files stay a team report; a member's own month is on screen. */}
+            {sheetActive && canReadTeam && <UnitPicker value={downloadUnit} onChange={setDownloadUnit} />}
             {sheetActive && canReadTeam && (
               <DownloadMenu
                 month={reportMonth}
+                unit={downloadUnit}
                 downloading={monthReport.downloading}
-                onDownload={(format) => void monthReport.download(reportMonth, format)}
+                onDownload={(format) => void monthReport.download(reportMonth, format, downloadUnit || undefined)}
               />
             )}
           </Toolbar>
@@ -465,18 +473,25 @@ function AttendanceStatusCell({
   const base = override
     ? `${DISPLAY_DAY_LABEL[code]} — corrected by hand${override.stale ? '; the computed answer has changed since' : ''}`
     : DISPLAY_DAY_LABEL[code];
-  const title = rule ? `${base} — ${ATTENDANCE_RULE_LABEL[rule.tag]}` : base;
+  const ruled = rule ? `${base} — ${ATTENDANCE_RULE_LABEL[rule.tag]}` : base;
+  // Left early with Lark's approval: judged on the early log-out minimums, so
+  // the cell says so — a full day on fewer hours must not look like a slip.
+  const early = day.earlyLogout === true;
+  const title = early
+    ? `${ruled} — early log-out approved in Lark (${EARLY_LOGOUT_FULL_DAY_MINUTES / 60}h full day, ${EARLY_LOGOUT_HALF_DAY_MINUTES / 60}h half day)`
+    : ruled;
 
   const chip = (
     <span className="rep-status">
       <span
-        className={`rep-status-chip rep-status-chip--${code === '--' ? 'none' : code.toLowerCase()}${override ? ' is-override' : ''}`}
+        className={`rep-status-chip rep-status-chip--${displayCodeSlug(code)}${override ? ' is-override' : ''}`}
         title={title}
       >
         {code}
         {override && <span className="rep-status-mark" aria-hidden="true">{override.stale ? '!' : '\u00b7'}</span>}
       </span>
       {rule && <span className="rep-status-remark">{ATTENDANCE_RULE_SHORT[rule.tag]}</span>}
+      {early && <span className="rep-status-remark">EARLY OUT</span>}
     </span>
   );
 
@@ -525,6 +540,14 @@ function SelfReportTable({
     },
     { urlPrefix: 'day.', persist: persistFilter },
   );
+  const sort = useTableSort(filter.rows, {
+    date: (day) => day.date,
+    worked: (day) => totalDayWorkedMs(day),
+    start: (day) => day.firstActivityMs,
+    punchIn: (day) => day.punchInMinute,
+    punchOut: (day) => day.punchOutMinute,
+    activity: (day) => day.activityPercent,
+  });
 
   return (
     <Card variant="flush" className="rep-table-card">
@@ -545,20 +568,20 @@ function SelfReportTable({
           <Table density="compact" className="rep-table">
             <THead>
               <Tr>
-                <Th className="rep-col-date">Date</Th>
-                <Th className="rep-col-worked" align="center">Worked</Th>
-                <Th className="rep-col-start" align="center">Start</Th>
+                <Th className="rep-col-date" {...sort.th('date')}>Date</Th>
+                <Th className="rep-col-worked" align="center" {...sort.th('worked')}>Worked</Th>
+                <Th className="rep-col-start" align="center" {...sort.th('start')} title="Sort by Timo start">Start</Th>
                 <Th className="rep-col-status" align="center">Status</Th>
-                <Th className="rep-col-punch" align="center">Punch in</Th>
-                <Th className="rep-col-punch" align="center">Punch out</Th>
+                <Th className="rep-col-punch" align="center" {...sort.th('punchIn')}>Punch in</Th>
+                <Th className="rep-col-punch" align="center" {...sort.th('punchOut')}>Punch out</Th>
                 <Th className="rep-col-approvals" align="center">Approvals</Th>
                 <Th className="rep-col-apps" align="center">Apps</Th>
-                <Th className="rep-col-activity" align="center">Activity</Th>
+                <Th className="rep-col-activity" align="center" {...sort.th('activity')}>Activity</Th>
                 <Th className="rep-col-actions" align="center">Actions</Th>
               </Tr>
             </THead>
             <Tbody>
-              {filter.rows.map((day) => (
+              {sort.rows.map((day) => (
                 <Tr key={day.date} rail={railForDay(day)}>
                   <Td className="rep-col-date">
                     <div className="rep-date-cell">
@@ -661,10 +684,13 @@ function SelfReportTable({
  */
 function DownloadMenu({
   month,
+  unit,
   downloading,
   onDownload,
 }: {
   month: string;
+  /** The unit picked beside the button; '' = every unit. */
+  unit: string;
   downloading: 'xlsx' | 'csv' | null;
   onDownload: (format: 'xlsx' | 'csv') => void;
 }) {
@@ -691,11 +717,11 @@ function DownloadMenu({
           <div ref={pop.popoverRef} className="ui-popover rep-download-menu" style={pop.popoverStyle} data-flip={pop.flip} role="menu">
             <button type="button" role="menuitem" onClick={() => pick('xlsx')}>
               <FileSpreadsheet size={15} strokeWidth={1.8} />
-              <span>Excel<small>{fmtMonthLong(month)}</small></span>
+              <span>Excel<small>{[fmtMonthLong(month), unit].filter(Boolean).join(' · ')}</small></span>
             </button>
             <button type="button" role="menuitem" onClick={() => pick('csv')}>
               <Sheet size={15} strokeWidth={1.8} />
-              <span>CSV<small>{fmtMonthLong(month)}</small></span>
+              <span>CSV<small>{[fmtMonthLong(month), unit].filter(Boolean).join(' · ')}</small></span>
             </button>
           </div>,
           document.body,
@@ -793,6 +819,17 @@ function TeamMembersTable({ members, onOpenMember }: { members: TeamReportSummar
       },
     },
   });
+  const sort = useTableSort(filter.rows, {
+    member: (m) => m.user.name,
+    worked: (m) => m.workedMs,
+    manual: (m) => m.manualMs,
+    punchIn: (m) => m.typicalPunchInMinute,
+    punchOut: (m) => m.typicalPunchOutMinute,
+    late: (m) => m.lateDays,
+    pending: (m) => m.approvals.pending,
+    gaps: (m) => m.gapMs,
+    screenshots: (m) => m.screenshots,
+  });
 
   return (
     <>
@@ -803,20 +840,20 @@ function TeamMembersTable({ members, onOpenMember }: { members: TeamReportSummar
       <Table density="compact" className="rep-team-members-table">
         <THead>
           <Tr>
-            <Th>Member</Th>
-            <Th align="center">Worked</Th>
-            <Th align="center">Approved hours</Th>
-            <Th align="center">Punch in</Th>
-            <Th align="center">Punch out</Th>
-            <Th align="center">Starts</Th>
-            <Th align="center">Approvals</Th>
-            <Th align="center">Gaps</Th>
-            <Th align="center">Screenshots</Th>
+            <Th {...sort.th('member')}>Member</Th>
+            <Th align="center" {...sort.th('worked')}>Worked</Th>
+            <Th align="center" {...sort.th('manual')}>Approved hours</Th>
+            <Th align="center" {...sort.th('punchIn')}>Punch in</Th>
+            <Th align="center" {...sort.th('punchOut')}>Punch out</Th>
+            <Th align="center" {...sort.th('late')} title="Sort by late days">Starts</Th>
+            <Th align="center" {...sort.th('pending')} title="Sort by pending approvals">Approvals</Th>
+            <Th align="center" {...sort.th('gaps')}>Gaps</Th>
+            <Th align="center" {...sort.th('screenshots')}>Screenshots</Th>
             <Th align="center">Open</Th>
           </Tr>
         </THead>
         <Tbody>
-          {filter.rows.map((member) => (
+          {sort.rows.map((member) => (
             <Tr key={member.user.id} rail={summaryMemberNeedsReview(member) ? 'warn' : undefined}>
               <Td>
                 <Identity
@@ -1081,11 +1118,11 @@ function TeamMemberDrawer({
   // Correcting a day is the same authority as reading somebody else's report:
   // whoever can see the row can fix it, and nobody else. Never your own days —
   // a manager is in their own scope, and only an admin corrects a manager.
-  const canCorrectAttendance = hasCapability(me, 'reports.team.read') && (me.role === 'ADMIN' || userId !== me.id);
   const canDecideApprovals =
     hasCapability(me, 'approvals.team.decide') ||
     hasCapability(me, 'approvals.workspace.decide');
-  const canSelfApproveOwn = isManagerOrAbove(me.role);
+  // Admins, managers and HR approve their own manual time (the API's canSelfApproveManualTime).
+  const canSelfApproveOwn = isManagerOrAbove(me.role) || me.role === 'HR';
 
   const q = useQuery({
     queryKey: ['reports', 'team', 'member', userId, from, to, tz],
@@ -1096,6 +1133,8 @@ function TeamMemberDrawer({
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+  // The server decides whose days the caller may correct.
+  const canCorrectAttendance = !!q.data?.canCorrect;
 
   const decide = useMutation({
     mutationFn: async (vars: { id: string; action: ApprovalDecisionAction }) =>
@@ -1183,7 +1222,8 @@ function TeamMemberDrawer({
             <TeamMemberApprovalsPanel
               approvals={q.data.approvals}
               tz={tz}
-              canDecide={canDecideApprovals}
+              // The server says whose requests the caller may decide.
+              canDecide={canDecideApprovals && !!q.data?.canEdit}
               currentUserId={me.id}
               canSelfApproveOwn={canSelfApproveOwn}
               decisionError={decisionError}
@@ -2365,6 +2405,7 @@ function approvalLabel(status: ManualTimeRequestDto['status']): string {
 function friendlyRole(role: SelfProfileResponse['user']['displayRole']) {
   if (role === 'ADMIN') return 'Admin';
   if (role === 'MANAGER') return 'Manager';
+  if (role === 'HR') return 'HR';
   return 'Member';
 }
 

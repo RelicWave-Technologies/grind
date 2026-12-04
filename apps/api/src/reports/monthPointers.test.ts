@@ -41,6 +41,8 @@ function day(
     computedCode: code,
     rule: null,
     late: null,
+    earlyLogout: false,
+    manualMinutes: 0,
   };
 }
 

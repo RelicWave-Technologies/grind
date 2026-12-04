@@ -8,9 +8,7 @@ import {
   type MemberReportScreenshot,
 } from '@grind/types';
 import {
-  DEFAULT_HALF_DAY_LATE_AFTER_MINUTE,
   DEFAULT_LATE_GRACE_MINUTES,
-  instantForLocalMinute,
   bucketByDay,
   containsInstant,
   emptyDayBucket,
@@ -168,8 +166,6 @@ export function buildMemberReportDays(input: {
   shiftAssignments: ReportShiftAssignment[];
   /** Company grace after the shift start (leave policy). Defaults to 30. */
   lateGraceMinutes?: number;
-  /** First-half leave day: late after this minute of the day (leave policy). Defaults to 14:00. */
-  halfDayLateAfterMinute?: number;
   activityRoleTitle?: RoleTitle | null;
   iconFor?: IconResolver;
   /** Working Calendar lookup, supplied by the route that loaded it. */
@@ -187,8 +183,16 @@ export function buildMemberReportDays(input: {
    * reader can tell a judgement from a measurement.
    */
   overrideFor?: (userId: string, date: string) => DayOverride | null;
+  /** An approved early log-out covers the day; printed beside it. */
+  earlyLogoutFor?: (userId: string, date: string) => boolean;
   /** The attendance rules' verdict for a day, when the rules are on. */
-  ruleFor?: (userId: string, date: string, status: DayStatus | null, trackedMinutes: number) => AttendanceRuleVerdict | null;
+  ruleFor?: (
+    userId: string,
+    date: string,
+    status: DayStatus | null,
+    trackedMinutes: number,
+    minutesOn?: (date: string) => number,
+  ) => AttendanceRuleVerdict | null;
   /** How much of a day's cost a balance covered, undefined when it covered all. */
   fundedDaysFor?: (userId: string, date: string) => number | undefined;
   /**
@@ -285,7 +289,13 @@ export function buildMemberReportDays(input: {
     // Total tracked time, in minutes — the same measure the month performance
     // report bands on, so the two surfaces cannot call a day differently.
     const trackedMinutes = Math.round(bucket.counted / 60_000);
-    const rule = input.ruleFor?.(input.userId, date, dayStatus, trackedMinutes) ?? null;
+    const rule = input.ruleFor?.(
+      input.userId,
+      date,
+      dayStatus,
+      trackedMinutes,
+      (other) => Math.round((buckets?.get(other) ?? emptyDayBucket()).counted / 60_000),
+    ) ?? null;
     const computedCode = computedCodeWithRule(
       dayStatus,
       trackedMinutes,
@@ -307,8 +317,8 @@ export function buildMemberReportDays(input: {
       punchInMinute: punch?.inMinute ?? null,
       punchOutMinute: punch?.outMinute ?? null,
       // One late rule everywhere: the door punch-in after the shift assigned
-      // for this date plus the company grace — on a first-half leave day,
-      // after the afternoon time — for a STANDARD person only. With the
+      // for this date plus the company grace — never on leave, a half day
+      // included — for a STANDARD person only. With the
       // attendance rules on, Late is what the rules counted, so the Start
       // column and the month sheet agree day for day.
       shiftStatus: shiftStatusFor({
@@ -316,11 +326,6 @@ export function buildMemberReportDays(input: {
         punchInMs: punchInMs(punch, date, input.range.tz),
         countedMs: bucket.counted,
         graceMinutes: grace,
-        halfDayLateAfterMs: instantForLocalMinute(
-          date,
-          input.halfDayLateAfterMinute ?? DEFAULT_HALF_DAY_LATE_AFTER_MINUTE,
-          input.range.tz,
-        ),
         status: dayStatus,
         mode: input.attendanceModeFor?.(input.userId),
         late: input.lateFor && date >= input.lateFor.from
@@ -352,6 +357,7 @@ export function buildMemberReportDays(input: {
       computedAttendanceCode: computedCode,
       // A corrected day is the corrector's call; no rule speaks for it.
       attendanceRule: override ? null : rule,
+      earlyLogout: input.earlyLogoutFor?.(input.userId, date) ?? false,
     };
   });
 }

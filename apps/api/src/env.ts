@@ -89,6 +89,11 @@ const EnvSchema = z.object({
   /// WFH requests are mirrored into Timo, which the attendance rules read.
   /// Read it through larkWfhApprovalCode().
   LARK_WFH_APPROVAL_CODE: z.string().min(1).optional(),
+  /// approval_code of the Lark "Early Log-Out Request" approval. Present =
+  /// approved early log-outs are mirrored into Timo, and the attendance rules
+  /// judge those days on the lower early log-out minimums.
+  /// Read it through larkEarlyLogoutApprovalCode().
+  LARK_EARLY_LOGOUT_APPROVAL_CODE: z.string().min(1).optional(),
   // --- Developer tools ---
   // Comma-separated emails allowed to use the hidden developer tools (remote
   // agent resync at /dev/resync). Empty or unset = the feature is off and its
@@ -111,6 +116,21 @@ const EnvSchema = z.object({
   DEEPSEEK_API_KEY: z.string().min(1).optional(),
   TIMO_AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
   TIMO_AI_MAX_INPUT_CHARS: z.coerce.number().int().min(1000).max(50000).default(12000),
+  /** Claude, for reading Lark ticket drafts (subject, category, related ticket). Off when unset. */
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  TICKET_AI_MODEL: z.string().min(1).default('claude-haiku-5-5'),
+  TICKET_AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
+  /**
+   * The support agent: Claude answers Lark DMs like a support person, reading
+   * the asker's own Timo data and offering a ticket when an admin must act.
+   * On whenever ANTHROPIC_API_KEY is set, unless switched off here.
+   */
+  SUPPORT_AGENT_ENABLED: z.enum(['true', 'false']).default('true'),
+  SUPPORT_AI_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  SUPPORT_AI_EFFORT: z.enum(['low', 'medium', 'high']).default('medium'),
+  SUPPORT_AI_TIMEOUT_MS: z.coerce.number().int().min(5000).max(180000).default(90000),
+  /** Agent replies one person can get in a day before it hands them to a ticket instead. */
+  SUPPORT_AI_DAILY_TURNS: z.coerce.number().int().min(1).max(1000).default(60),
   TIMO_TESTER_BOT_ENABLED: z.enum(['true', 'false']).default('false'),
   TIMO_TESTER_GROUP_CHAT_ID: z.string().min(1).optional(),
   TIMO_TESTER_PING_TIMES: z.string().min(1).default('11:00,17:00'),
@@ -198,6 +218,11 @@ export function larkLeaveApprovalCode(): string | undefined {
 /** The Lark "Work From Home Request" approval_code; see larkLeaveApprovalCode. */
 export function larkWfhApprovalCode(): string | undefined {
   return (process.env.LARK_WFH_APPROVAL_CODE ?? env.LARK_WFH_APPROVAL_CODE)?.trim() || undefined;
+}
+
+/** The Lark "Early Log-Out Request" approval_code; see larkLeaveApprovalCode. */
+export function larkEarlyLogoutApprovalCode(): string | undefined {
+  return (process.env.LARK_EARLY_LOGOUT_APPROVAL_CODE ?? env.LARK_EARLY_LOGOUT_APPROVAL_CODE)?.trim() || undefined;
 }
 
 export function isDeveloperEmail(email: string | null | undefined): boolean {

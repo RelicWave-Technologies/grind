@@ -1417,6 +1417,7 @@
 /* The display codes the sheet uses: paid leave (pl, above) in mint, leave
    the balance did not cover in pink, leave without approval in coral. */
 .rep-status-chip--l   { background: var(--ui-pink); }
+.rep-status-chip--half-pl { background: var(--ui-pink); }
 .rep-status-chip--lwa { background: var(--ui-coral); }
 
 /* The day being changed, stated in one line. */

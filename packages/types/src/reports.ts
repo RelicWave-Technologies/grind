@@ -189,6 +189,11 @@ export const MemberReportDaySchema = z.object({
     .object({ code: AttendanceOverrideCodeSchema, stale: z.boolean() })
     .nullable()
     .optional(),
+  /**
+   * An approved early log-out (Lark) covers this day: it was judged on the
+   * lower early log-out minimums, and the report says so beside the code.
+   */
+  earlyLogout: z.boolean().optional(),
 });
 export type MemberReportDay = z.infer<typeof MemberReportDaySchema>;
 
@@ -296,6 +301,10 @@ export const TeamMemberReportsResponseSchema = z.object({
   member: TeamReportMemberSchema,
   approvals: z.array(ManualTimeRequestDto),
   profile: SelfProfileResponseSchema,
+  /** May the caller correct this person's attendance (never their own unless an admin). */
+  canCorrect: z.boolean().default(false),
+  /** May the caller change this person's time and decide their requests? */
+  canEdit: z.boolean().default(false),
 });
 export type TeamMemberReportsResponse = z.infer<typeof TeamMemberReportsResponseSchema>;
 

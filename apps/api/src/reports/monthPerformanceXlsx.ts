@@ -1,11 +1,14 @@
 import ExcelJS from 'exceljs';
-import { ATTENDANCE_RULE_DEFAULTS, minToHhmm } from '@grind/types';
+import { EARLY_LOGOUT_FULL_DAY_MINUTES, EARLY_LOGOUT_HALF_DAY_MINUTES, minToHhmm } from '@grind/types';
 import {
+  leaveCounts,
   monthPerformanceGridRows,
   monthPerformanceLeavePairs,
   monthPerformanceSummaryPairs,
   salaryCutDays,
   payableDays,
+  averageWorkMinutes,
+  fmtMinutes,
   earnedParts,
   sheetCode,
   sheetWhy,
@@ -92,6 +95,9 @@ const CODE_FILL: Record<SheetCode, string> = {
   P: BLOCK_LIME,
   HD: BLOCK_CREAM,
   PL: BLOCK_MINT,
+  // Half paid, half cut: it still cost salary, so it shares L's block; the
+  // "½PL" in the cell says the other half was paid.
+  '½PL': BLOCK_PINK,
   L: BLOCK_PINK,
   LWA: BLOCK_CORAL,
   HL: BLOCK_LILAC,
@@ -316,6 +322,8 @@ function buildSummarySheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport)
     { header: 'Leave', key: 'leave', width: 9 },
     { header: 'LWA', key: 'lwa', width: 8 },
     { header: 'Late', key: 'late', width: 8 },
+    { header: 'Avg hours', key: 'avg', width: 11 },
+    { header: 'Manual time', key: 'manual', width: 12 },
     { header: 'Opening balance', key: 'opening', width: 16 },
     { header: 'Monthly leave', key: 'monthly', width: 14 },
     { header: 'Birthday leave', key: 'birthday', width: 15 },
@@ -345,10 +353,12 @@ function buildSummarySheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport)
       team: row.user.teamName ?? '',
       present: count('P'),
       halfDay: count('HD'),
-      pl: count('PL'),
-      leave: count('L'),
+      pl: leaveCounts(row.days).pl,
+      leave: leaveCounts(row.days).leave,
       lwa: count('LWA'),
       late: row.totals.lateDays,
+      avg: fmtMinutes(averageWorkMinutes(report, row)),
+      manual: fmtMinutes(row.totals.manualMinutes),
       opening: row.leaveAccount?.opening ?? '',
       monthly: parts?.monthly ?? '',
       birthday: parts?.birthday ?? '',
@@ -379,10 +389,11 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
 
   const legend: Array<[SheetCode, string]> = [
     ['P', 'Present — a full day'],
-    ['HD', 'Half day — worked half, the other half was leave'],
+    ['HD', 'Half day — worked half, the other half was leave. When the balance paid that half, it counts ½ under PL'],
     ['PL', 'Paid leave — a full day of leave paid from the leave balance'],
-    ['L', 'Leave the balance could not (fully) pay for — those days are unpaid'],
-    ['LWA', 'Leave without approval — absent with no approved leave'],
+    ['½PL', 'Half paid leave — a full day of leave: ½ day paid from the balance, ½ day unpaid. Counts ½ under PL and ½ under Leave'],
+    ['L', 'Leave the balance could not pay for — those days are unpaid'],
+    ['LWA', 'Leave without approval — absent with no approved leave. When the balance paid for the day, it also counts under PL'],
     ['HL', 'Company holiday'],
     ['WO', 'Weekly off'],
     ['--', 'No shift assigned'],
@@ -404,7 +415,8 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
     const heading = sheet.addRow(['Why']);
     heading.getCell(1).font = TYPE.cardTitle;
     const why = (tag: Parameters<typeof sheetWhy>[1]['rule']) => sheetWhy(report, { rule: tag });
-    const settings = report.ruleMinutes ?? { fullDay: 420, halfDay: 210, lateAllowed: 4, lateGrace: 30 };
+    const settings: NonNullable<typeof report.ruleMinutes> =
+      report.ruleMinutes ?? { fullDay: 420, halfDay: 210, lateAllowed: 4, lateGrace: 30 };
     const reasons: Array<[string, string]> = [
       [why({ tag: 'SHORT_DAY', penaltyDays: 0.5 }), 'Worked less than a full day, so it counts as a half day'],
       [why({ tag: 'UNDER_MIN', penaltyDays: 1 }), 'Worked less than half a day, so it counts as leave'],
@@ -415,14 +427,36 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
         'late 3',
         `The 3rd late arrival this month — punched in more than ${settings.lateGrace} min after shift start. ` +
           `The first ${settings.lateAllowed} are free; each one after is a half day. ` +
-          `On a first-half leave day, late means punching in after ` +
-          `${minToHhmm(settings.halfDayLateAfter ?? ATTENDANCE_RULE_DEFAULTS.halfDayLateAfterMinute)}, no grace`,
+          `A half-day leave day is never late, and a day already cut for short hours is not counted as ` +
+          `late — one cut a day`,
       ],
       [
-        `${why({ tag: 'SHORT_DAY', penaltyDays: 0.5 })} · late 2`,
-        'Both on one day: short hours and the 2nd late arrival. The day is cut once, for the hours',
+        'early out',
+        `Left early with an approved Lark Early Log-Out Request. That day ${minToHhmm(EARLY_LOGOUT_FULL_DAY_MINUTES)} ` +
+          `is a full day and ${minToHhmm(EARLY_LOGOUT_HALF_DAY_MINUTES)} a half day`,
+      ],
+      [
+        `${sheetWhy(report, { rule: { tag: 'SHORT_DAY', penaltyDays: 0.5, minMinutes: EARLY_LOGOUT_FULL_DAY_MINUTES } })} · early out`,
+        `Left early with approval but worked under ${minToHhmm(EARLY_LOGOUT_FULL_DAY_MINUTES)}, so it counts as a half day`,
       ],
     ];
+    if (settings.minimumsChange) {
+      const c = settings.minimumsChange;
+      const was = (tag: 'SHORT_DAY' | 'UNDER_MIN', min: number) => sheetWhy(report, { rule: { tag, penaltyDays: 1, minMinutes: min } });
+      reasons.push([
+        `${was('SHORT_DAY', c.fullDay)} · ${was('UNDER_MIN', c.halfDay)}`,
+        `The minimums before ${c.from}: under ${minToHhmm(c.fullDay)} was a half day and under ` +
+          `${minToHhmm(c.halfDay)} a leave. From ${c.from}: under ${minToHhmm(settings.fullDay)} and ` +
+          `${minToHhmm(settings.halfDay)}. Each day shows the minimum it was judged on`,
+      ]);
+    }
+    if (settings.sandwichFrom) {
+      reasons.push([
+        'sandwich',
+        'A week off or holiday (or a run of them) between two working days both taken off in full ' +
+          'counts as leave too, a day for each day off',
+      ]);
+    }
     for (const [word, means] of reasons) {
       const row = sheet.addRow([word, means]);
       row.getCell(1).font = TYPE.readingStrong;
@@ -438,7 +472,8 @@ function buildLegendSheet(wb: ExcelJS.Workbook, report: MonthPerformanceReport):
     'not the gap between Office In and Office Out. --:-- means no punch.',
     'Leave account: Opening + Monthly + Birthday (+ Adjusted) - Paid Leave = Closing.',
     'Leave the balance could not pay for is unpaid (full days 1, halves 0.5) — never a',
-    'negative balance. Payable Days = days in the month - unpaid days.',
+    'negative balance. Payable Days = days in the month so far - unpaid days.',
+    'Avg Hours = every hour tracked in the month (a Sunday worked included) / days worked: P 1, HD 0.5, leave 0.',
     ...(report.rulesFrom
       ? [
           `Attendance rules apply from ${report.rulesFrom}. A day is cut once at most: if it is already`,

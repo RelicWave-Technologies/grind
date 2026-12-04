@@ -3,6 +3,12 @@ services:
     image: ${GRIND_API_IMAGE}:${IMAGE_TAG}
     env_file:
       - ./.env.production
+      # Set by hand on the box (chmod 600), never by CI: deploys rewrite
+      # .env.production from the GitHub secret, so a key added there by hand
+      # disappears on the next release. Holds ANTHROPIC_API_KEY for the
+      # ticket intake. Missing is fine: the intake falls back to rules.
+      - path: ./.env.manual
+        required: false
     environment:
       NODE_ENV: production
       API_PORT: 4000
@@ -15,6 +21,7 @@ services:
       # The Lark credentials themselves stay in TIMO_PRODUCTION_ENV.
       LARK_LEAVE_APPROVAL_CODE: 1A67FD64-F795-4A76-9D45-B37F79A8ABBA
       LARK_WFH_APPROVAL_CODE: 0B48AD43-AF0D-4F93-8442-5CF789D3FBE7
+      LARK_EARLY_LOGOUT_APPROVAL_CODE: 91114E14-F4F5-423F-AC63-7BC2F9576B69
       # Developer tools (/dev/resync). Not a credential, so it may live here;
       # an entry here overrides .env.production. Unset = off. See DEPLOY.md.
       # DEVELOPER_EMAILS: someone@emiactech.com

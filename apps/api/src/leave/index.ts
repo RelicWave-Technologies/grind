@@ -3,6 +3,7 @@ export { consumptionSourceKey } from './ledger';
 export {
   loadWorkingCalendar,
   loadApprovedWfh,
+  loadApprovedEarlyLogout,
   loadBalance,
   loadBalances,
   loadLedgerEntries,
@@ -14,11 +15,13 @@ export {
 } from './repository';
 export {
   ensureAccruals,
+  ensureWorkspaceAccruals,
   toLeaveRequestDto,
   REQUEST_INCLUDE,
 } from './service';
 export { ingestLarkLeaveOnce, startLarkLeaveIngest } from './larkIngest';
 export { startLarkWfhIngest } from './larkWfhIngest';
+export { ingestLarkEarlyLogoutOnce, startLarkEarlyLogoutIngest } from './larkEarlyLogoutIngest';
 export { leaveDecidedInLark, setLeaveDecidedInLarkForTests } from './approvalGateway';
 
 import { loadWorkingCalendar } from './repository';

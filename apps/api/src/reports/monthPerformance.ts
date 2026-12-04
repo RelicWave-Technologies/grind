@@ -3,7 +3,6 @@ import {
   attendanceOverrideShape,
   type DisplayDayCode,
   type AttendanceOverrideCode,
-  type AttendanceRuleTag,
   type AttendanceRuleVerdict,
   type DayStatus,
   type MonthSheetResponse,
@@ -104,8 +103,13 @@ interface RuleSettings {
   halfDay: number;
   lateAllowed: number;
   lateGrace: number;
-  /** First-half leave day: late after this minute of the day. Absent on older reports. */
-  halfDayLateAfter?: number;
+  /**
+   * The minimums changed during this month: days before `from` were judged on
+   * `fullDay` / `halfDay` here, days from it on the numbers above.
+   */
+  minimumsChange?: { from: string; fullDay: number; halfDay: number };
+  /** The sandwich rule judges this month's weekly offs and holidays from this date, when on. */
+  sandwichFrom?: string | null;
 }
 
 export interface MonthPerformanceUser {
@@ -114,6 +118,8 @@ export interface MonthPerformanceUser {
   email: string;
   /** Team name — the report's "Dept. Name". */
   teamName: string | null;
+  /** Employer (EMIAC, MACOBS) — the report's "CompName" when set. */
+  unitName?: string | null;
   /**
    * YYYY-MM-DD the person started: their joining date, else the day their
    * account was made — the same start the leave balance accrues from. Days
@@ -147,13 +153,23 @@ export interface MonthPerformanceDay {
    * changed since the correction was made, so the two now disagree about a day
    * they once agreed on.
    */
-  override: { code: AttendanceOverrideCode; stale: boolean } | null;
+  override: { code: AttendanceOverrideCode; stale: boolean; reason?: string } | null;
   /** What the day reads as with nobody's correction. */
   computedCode: MonthPerformanceCode;
   /** The attendance rule that charged this day, when one did. */
   rule: AttendanceRuleVerdict | null;
   /** The month's Nth late arrival, when this day was one. */
   late: number | null;
+  /** An approved early log-out covers the day (judged on the lower minimums). */
+  earlyLogout: boolean;
+  /** Approved manual minutes inside `workMinutes`. */
+  manualMinutes: number;
+  /**
+   * Days of this date's leave the balance paid for, from the leave account's
+   * own walk — 0 when it paid nothing. Absent when the report was built
+   * without an account, and the cell's code is all there is to go on.
+   */
+  paidLeaveDays?: number;
 }
 
 export interface MonthPerformanceTotals {
@@ -171,9 +187,20 @@ export interface MonthPerformanceTotals {
   /** Unpaid leave days. */
   unpaidLeave: number;
   absent: number;
+  /**
+   * The absent days above that cost salary: a manager's "A", on or after the
+   * date the attendance rules start. Before it, an absent day only says
+   * nothing was tracked — the tracker was still being rolled out — and nobody
+   * is cut for it. From it on, an absent day the rules judge is already leave
+   * without approval (`unpaidLeave`); one they do not judge (an EXEMPT person)
+   * is not a cut either, so only a correction lands here.
+   */
+  chargedAbsent: number;
   noShift: number;
   /** Sum of the WORK row. */
   workMinutes: number;
+  /** Approved manual minutes inside `workMinutes`. */
+  manualMinutes: number;
   /** Days each attendance rule charged, by rule. */
   shortDay: number;
   underMin: number;
@@ -226,6 +253,11 @@ export interface MonthPerformanceReport {
    * minimum minutes, free late arrivals a month, and the late grace.
    */
   ruleMinutes: RuleSettings | null;
+  /**
+   * Today in the workspace timezone when the report was built, or null. Days
+   * after it have not happened, so they are not payable yet.
+   */
+  today: string | null;
 }
 
 export interface MonthPerformanceInput {
@@ -237,6 +269,8 @@ export interface MonthPerformanceInput {
   dayStatusFor: (userId: string, date: string) => DayStatus | null;
   /** Counted milliseconds for this person on this date (work, meetings, approved manual). */
   trackedMsFor: (userId: string, date: string) => number;
+  /** The approved manual part of `trackedMsFor`. Absent = none. */
+  manualMsFor?: (userId: string, date: string) => number;
   punchFor: PunchLookup;
   /** A manager's or admin's correction for this person-day, if one exists. */
   overrideFor?: (userId: string, date: string) => DayOverride | null;
@@ -252,11 +286,19 @@ export interface MonthPerformanceInput {
   /** The month's leave account per person. */
   leaveAccountFor?: (userId: string) => LeaveAccount | undefined;
   /** The attendance rules' verdict for a person-day, null when nothing is charged. */
-  ruleFor?: (userId: string, date: string, status: DayStatus | null, trackedMinutes: number) => AttendanceRuleVerdict | null;
+  ruleFor?: (
+    userId: string,
+    date: string,
+    status: DayStatus | null,
+    trackedMinutes: number,
+    minutesOn?: (date: string) => number,
+  ) => AttendanceRuleVerdict | null;
   /** How much of a day's cost a balance covered, undefined when it covered all. */
   fundedDaysFor?: (userId: string, date: string) => number | undefined;
   /** The month's Nth late arrival on this day, null when on time. */
   lateOrdinalFor?: (userId: string, date: string) => number | null;
+  /** An approved early log-out covers this person-day. */
+  earlyLogoutFor?: (userId: string, date: string) => boolean;
   /** See `MonthPerformanceReport.rulesFrom`. */
   rulesFrom?: string | null;
   /** See `MonthPerformanceReport.ruleMinutes`. */
@@ -327,6 +369,8 @@ export interface DayOverride {
   code: AttendanceOverrideCode;
   /** What the report computed when the override was written. */
   computedCode: string | null;
+  /** Why it was corrected, as the corrector wrote it. */
+  reason?: string;
   /**
    * Days of this date's leave a balance covered, when it did not cover the
    * whole cost. Undefined means covered — or that nobody asked, which reads the
@@ -413,7 +457,7 @@ function emptyTotals(): MonthPerformanceTotals {
   return {
     present: 0, paidHalfDay: 0, unpaidHalfDay: 0, splitLeave: 0,
     weeklyOff: 0, holiday: 0, paidLeave: 0,
-    unpaidLeave: 0, absent: 0, noShift: 0, workMinutes: 0,
+    unpaidLeave: 0, absent: 0, chargedAbsent: 0, noShift: 0, workMinutes: 0, manualMinutes: 0,
     shortDay: 0, underMin: 0, halfDayShort: 0, wfhUnapproved: 0,
     leaveWithoutApproval: 0, ruleDays: 0, lateDays: 0,
   };
@@ -455,9 +499,19 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
 
   const rows: MonthPerformanceRow[] = input.users.map((user) => {
     const totals = emptyTotals();
+    // Somebody with nothing earned and nothing taken still has an account:
+    // zeros, not a blank.
+    const leaveAccount = input.leaveAccountFor
+      ? (input.leaveAccountFor(user.id) ?? { opening: 0, earned: 0, paid: 0, closing: 0, lines: [] })
+      : null;
+    const paidOn = new Map<string, number>();
+    for (const line of leaveAccount?.lines ?? []) {
+      if (line.kind === 'leave') paidOn.set(line.date, (paidOn.get(line.date) ?? 0) + (line.paid ?? 0));
+    }
     // The month's hours are the sum of the time, rounded once. Adding up the
     // rounded days drifts from the team report by up to half a minute a day.
     let trackedMs = 0;
+    let manualMs = 0;
     const days: MonthPerformanceDay[] = dates.map((date) => {
       const punch = input.punchFor(user.id, date);
       const status = input.dayStatusFor(user.id, date);
@@ -465,11 +519,18 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
       const outMinute = punch?.outMinute ?? null;
       const dayMs = Math.max(0, input.trackedMsFor(user.id, date));
       const workMinutes = Math.round(dayMs / 60_000);
+      const dayManualMs = Math.max(0, input.manualMsFor?.(user.id, date) ?? 0);
       const override = input.overrideFor?.(user.id, date) ?? null;
       // Judged even under a correction, so the correction can be flagged when
       // the computed answer moves — but a corrected day is charged nothing by a
       // rule, because the person who corrected it is the better authority.
-      const verdict = input.ruleFor?.(user.id, date, status, workMinutes) ?? null;
+      const verdict = input.ruleFor?.(
+        user.id,
+        date,
+        status,
+        workMinutes,
+        (other) => Math.round(Math.max(0, input.trackedMsFor(user.id, other)) / 60_000),
+      ) ?? null;
       let computed = computedCodeWithRule(status, workMinutes, verdict, input.fundedDaysFor?.(user.id, date));
       if (computed === 'A' && input.today && date >= input.today) computed = '--';
       const code = override ? overrideCode(override) : computed;
@@ -479,9 +540,11 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
       const late = override ? null : (input.lateOrdinalFor?.(user.id, date) ?? null);
 
       countInto(totals, code);
+      if (override && code === 'A' && input.rulesFrom && date >= input.rulesFrom) totals.chargedAbsent += 1;
       if (rule) countRuleInto(totals, rule);
       if (late !== null) totals.lateDays += 1;
       trackedMs += dayMs;
+      manualMs += dayManualMs;
 
       return {
         date,
@@ -493,24 +556,28 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
         code,
         label: status?.label ?? null,
         override: override
-          ? { code: override.code, stale: override.computedCode !== null && override.computedCode !== computed }
+          ? {
+            code: override.code,
+            stale: override.computedCode !== null && override.computedCode !== computed,
+            ...(override.reason ? { reason: override.reason } : {}),
+          }
           : null,
         computedCode: computed,
         rule,
         late,
+        earlyLogout: input.earlyLogoutFor?.(user.id, date) ?? false,
+        manualMinutes: Math.round(dayManualMs / 60_000),
+        ...(leaveAccount ? { paidLeaveDays: paidOn.get(date) ?? 0 } : {}),
       };
     });
     totals.workMinutes = Math.round(trackedMs / 60_000);
+    totals.manualMinutes = Math.round(manualMs / 60_000);
     return {
       user,
       days,
       totals,
       balanceDays: input.balanceFor?.(user.id) ?? null,
-      // Somebody with nothing earned and nothing taken still has an account:
-      // zeros, not a blank.
-      leaveAccount: input.leaveAccountFor
-        ? (input.leaveAccountFor(user.id) ?? { opening: 0, earned: 0, paid: 0, closing: 0, lines: [] })
-        : null,
+      leaveAccount,
     };
   });
 
@@ -524,6 +591,7 @@ export function buildMonthPerformance(input: MonthPerformanceInput): MonthPerfor
     rows,
     rulesFrom: input.rulesFrom ?? null,
     ruleMinutes: input.ruleMinutes ?? null,
+    today: input.today ?? null,
   };
 }
 
@@ -551,33 +619,46 @@ function hoursWord(minutes: number): string {
  */
 export function sheetWhy(
   report: Pick<MonthPerformanceReport, 'ruleMinutes'>,
-  day: Pick<MonthPerformanceDay, 'rule'> & { late?: number | null },
+  day: Pick<MonthPerformanceDay, 'rule'> & { late?: number | null; earlyLogout?: boolean },
 ): string {
   // A late arrival is worth showing even when it costs nothing yet: "late 3"
-  // tells the reader how close the month is to the 5th. On a day another rule
-  // already cut, it is shown beside that reason, so the late numbers on the row
-  // still count up 1, 2, 3 with none missing.
+  // tells the reader how close the month is to the 5th. A day another rule
+  // already cut is not counted as late (one cut a day), so it shows only that
+  // rule's reason.
+  // An approved early log-out is said too, so a full day on fewer hours (or
+  // "<6h" instead of "<8h") explains itself.
   const late = day.late ? `late ${day.late}` : '';
-  if (!day.rule || day.rule.tag === 'LATE') return late;
-  const reason = ruleReason(report, day.rule.tag);
-  return late && reason ? `${reason} · ${late}` : reason || late;
+  const reason = day.rule && day.rule.tag !== 'LATE' ? ruleReason(report, day.rule) : '';
+  const early = day.earlyLogout ? 'early out' : '';
+  return [reason, late, early].filter(Boolean).join(' · ');
 }
 
-function ruleReason(report: Pick<MonthPerformanceReport, 'ruleMinutes'>, tag: AttendanceRuleTag): string {
+function ruleReason(
+  report: Pick<MonthPerformanceReport, 'ruleMinutes'>,
+  rule: Pick<AttendanceRuleVerdict, 'tag' | 'minMinutes'>,
+): string {
   const m = report.ruleMinutes ?? { fullDay: 420, halfDay: 210, lateAllowed: 4, lateGrace: 30 };
-  switch (tag) {
-    case 'SHORT_DAY': return `<${hoursWord(m.fullDay)}`;
+  // The minimum the day itself was judged on: the minimums change over time,
+  // and a day from before a change keeps the number it fell short of.
+  switch (rule.tag) {
+    case 'SHORT_DAY': return `<${hoursWord(rule.minMinutes ?? m.fullDay)}`;
     case 'UNDER_MIN':
-    case 'HALF_DAY_SHORT': return `<${hoursWord(m.halfDay)}`;
+    case 'HALF_DAY_SHORT': return `<${hoursWord(rule.minMinutes ?? m.halfDay)}`;
     case 'WFH_UNAPPROVED': return 'WFH';
     case 'NO_APPLICATION': return 'no leave';
     case 'LEAVE_NOT_APPROVED': return 'unapproved';
+    case 'SANDWICH': return 'sandwich';
     default: return '';
   }
 }
 
+/**
+ * Days of salary the month costs: unpaid leave, absent days the rules cover
+ * (a manager's "A" — LWA on the sheet), and half of every half day the
+ * balance did not pay for.
+ */
 export function salaryCutDays(totals: MonthPerformanceTotals): number {
-  return totals.unpaidLeave + 0.5 * (totals.unpaidHalfDay + totals.splitLeave);
+  return totals.unpaidLeave + totals.chargedAbsent + 0.5 * (totals.unpaidHalfDay + totals.splitLeave);
 }
 
 // ---------------------------------------------------------------------------
@@ -635,20 +716,58 @@ export function monthPerformanceGridRows(
  * the balance. Holidays and weekly offs are left to the grid — nobody needs
  * them added up to decide anything.
  */
+/**
+ * How much of one day the sheet's PL and Leave counts add up.
+ *
+ * PL is the leave the balance paid for that day, read from the leave account,
+ * so the PL count always equals the account's Paid Leave. The cell cannot say
+ * it: a half day whose leave half was paid reads HD, an absence the balance
+ * covered reads LWA, and a manager's half day on a weekly off reads HD though
+ * a weekly off costs the balance nothing. Without an account, the code is read
+ * instead (PL 1, ½PL and a paid half day ½).
+ *
+ * Leave counts the full days the balance did not pay for (L) and the unpaid
+ * half of a ½PL day.
+ */
+export function dayLeaveShare(
+  day: Pick<MonthPerformanceDay, 'code' | 'rule'> & { paidLeaveDays?: number },
+): { pl: number; leave: number } {
+  const code = sheetCode(day);
+  const leave = code === 'L' ? 1 : code === '½PL' ? 0.5 : 0;
+  if (day.paidLeaveDays !== undefined) return { pl: day.paidLeaveDays, leave };
+  const pl = code === 'PL' ? 1 : code === '½PL' || day.code === 'PL_HD' ? 0.5 : 0;
+  return { pl, leave };
+}
+
+/** The sheet's PL and Leave counts — see {@link dayLeaveShare}. */
+export function leaveCounts(days: ReadonlyArray<Pick<MonthPerformanceDay, 'code' | 'rule' | 'paidLeaveDays'>>): { pl: number; leave: number } {
+  let pl = 0;
+  let leave = 0;
+  for (const d of days) {
+    const share = dayLeaveShare(d);
+    pl += share.pl;
+    leave += share.leave;
+  }
+  return { pl, leave };
+}
+
 export function monthPerformanceSummaryPairs(
-  report: Pick<MonthPerformanceReport, 'dates'>,
+  report: Pick<MonthPerformanceReport, 'dates'> & { today?: string | null },
   row: MonthPerformanceRow,
 ): Array<[string, string]> {
   const count = (code: SheetCode) => row.days.filter((d) => sheetCode(d) === code).length;
   const payable = payableDays(report, row);
   const of = payableBaseDays(report, row);
+  const leave = leaveCounts(row.days);
   return [
     ['Present', String(count('P'))],
     ['Half Day', String(count('HD'))],
-    ['PL', String(count('PL'))],
-    ['Leave', String(count('L'))],
+    ['PL', fmtDays(leave.pl)],
+    ['Leave', fmtDays(leave.leave)],
     ['LWA', String(count('LWA'))],
     ['Late', String(row.totals.lateDays)],
+    ['Avg Hours', fmtMinutes(averageWorkMinutes(report, row))],
+    ['Manual Time', fmtMinutes(row.totals.manualMinutes)],
     // The one figure that decides pay: every day of the month, less the
     // leave the balance could not pay for.
     ['Payable Days', `${fmtDays(payable)} of ${of}`],
@@ -656,23 +775,53 @@ export function monthPerformanceSummaryPairs(
 }
 
 /**
+ * How much of a day the average hours divide by, read from the code the sheet
+ * prints — so a hand correction counts as corrected. Present 1, half day ½
+ * (half-day leave and a half day a rule made alike), and nothing for a full
+ * day of leave, a weekly off, a holiday or a day still to come.
+ */
+export function dayWeight(day: Pick<MonthPerformanceDay, 'date' | 'code' | 'rule'>, today: string | null): number {
+  if (today && day.date > today) return 0;
+  const code = sheetCode(day);
+  return code === 'P' ? 1 : code === 'HD' ? 0.5 : 0;
+}
+
+/**
+ * Average hours a day worked: every counted minute of the month — a Sunday or
+ * a holiday worked included — over the days that were worked, a half day
+ * counting half (see `dayWeight`).
+ */
+export function averageWorkMinutes(
+  report: { today?: string | null },
+  row: Pick<MonthPerformanceRow, 'days' | 'totals'>,
+): number {
+  const days = row.days.reduce((n, d) => n + dayWeight(d, report.today ?? null), 0);
+  return days === 0 ? 0 : row.totals.workMinutes / days;
+}
+
+/**
  * Days of the month salary is paid for: every calendar day from the person's
- * start — weekly offs, holidays and paid leave included — less the salary cut.
+ * start up to today — weekly offs, holidays and paid leave included — less the
+ * salary cut. A month still running is paid only for the days it has had.
  */
 export function payableDays(
-  report: Pick<MonthPerformanceReport, 'dates'>,
+  report: Pick<MonthPerformanceReport, 'dates'> & { today?: string | null },
   row: Pick<MonthPerformanceRow, 'totals' | 'user'>,
 ): number {
   return Math.max(0, payableBaseDays(report, row) - salaryCutDays(row.totals));
 }
 
-/** Calendar days of the month from the person's start to their suspension. */
+/**
+ * Calendar days of the month from the person's start to their suspension, and
+ * no later than today — a day that has not come yet is not paid for yet.
+ */
 function payableBaseDays(
-  report: Pick<MonthPerformanceReport, 'dates'>,
+  report: Pick<MonthPerformanceReport, 'dates'> & { today?: string | null },
   row: Pick<MonthPerformanceRow, 'user'>,
 ): number {
   const { startDate: start, endDate: end } = row.user;
-  return report.dates.filter((d) => (!start || d >= start) && (!end || d <= end)).length;
+  const today = report.today ?? null;
+  return report.dates.filter((d) => (!start || d >= start) && (!end || d <= end) && (!today || d <= today)).length;
 }
 
 /** What the month added to the balance, by where it came from. */
@@ -727,7 +876,7 @@ export function monthPerformanceBlock(
   row: MonthPerformanceRow,
 ): string[][] {
   return [
-    ['Dept. Name', row.user.teamName ?? '', '', 'CompName', report.companyName, '', 'Report Month', report.monthLabel],
+    ['Dept. Name', row.user.teamName ?? '', '', 'CompName', row.user.unitName ?? report.companyName, '', 'Report Month', report.monthLabel],
     [
       'Email', row.user.email, '', 'Name', row.user.name, '',
       ...monthPerformanceSummaryPairs(report, row).flat(),
@@ -745,6 +894,7 @@ export function monthPerformanceBlock(
 export function monthSheetResponse(
   report: MonthPerformanceReport,
   roleOf: (userId: string) => Role,
+  canEditOf: (userId: string) => boolean = () => false,
 ): MonthSheetResponse {
   const dates = report.dates.map((date) => ({
     date,
@@ -765,7 +915,9 @@ export function monthSheetResponse(
         name: row.user.name,
         email: row.user.email,
         role: roleOf(row.user.id),
+        canEdit: canEditOf(row.user.id),
         teamName: row.user.teamName,
+        unitName: row.user.unitName ?? null,
         counts: monthPerformanceSummaryPairs(report, row),
         leave: monthPerformanceLeavePairs(row),
         days: report.dates.map((date) => {
@@ -780,8 +932,14 @@ export function monthSheetResponse(
             computed: d ? displayDayCode(d.computedCode, d.rule?.tag) : '--',
             why: d && report.rulesFrom ? sheetWhy(report, d) : '',
             late: !!d?.late,
+            manualMinutes: d?.manualMinutes ?? 0,
+            dayWeight: d ? dayWeight(d, report.today) : 0,
+            pl: d ? dayLeaveShare(d).pl : 0,
+            leave: d ? dayLeaveShare(d).leave : 0,
             label: d?.label ?? null,
-            override: d?.override ? { code: attendanceOverrideShape(d.override.code), stale: d.override.stale } : null,
+            override: d?.override
+              ? { code: attendanceOverrideShape(d.override.code), stale: d.override.stale, reason: d.override.reason ?? '' }
+              : null,
           };
         }),
       };

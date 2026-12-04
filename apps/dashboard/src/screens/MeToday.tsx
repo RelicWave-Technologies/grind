@@ -5,7 +5,7 @@ import { useRouteContext, useSearch } from '@tanstack/react-router';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { api } from '../lib/api';
 import { adminUsersQuery, editTimeDayQuery, larkMyTasksQuery, workspaceUsersQuery } from '../lib/queries';
-import { hasCapability, isManagerOrAbove, roleLabel } from '../lib/auth';
+import { hasCapability, roleLabel } from '../lib/auth';
 import { dayBlockRowId } from '../lib/dayBlockIdentity';
 import type { DayInsight, WorkspaceUser } from '../lib/types';
 import { addDays, calendarDateInstant, fmtDayLabel, fmtDurationMs, fmtTime, todayKey } from '../lib/format';
@@ -38,7 +38,9 @@ interface AdminUser {
   id: string;
   name: string;
   email: string;
-  role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+  role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
+  /** May the caller change this person's time (server-decided). */
+  canEdit?: boolean;
 }
 
 /**
@@ -65,6 +67,8 @@ interface AdminUser {
  *   - POST  /v1/time-requests         (gap rows → new request)
  *   - PATCH /v1/time-requests/:id     (pending edit)
  *   - POST  /v1/time-requests/:id/cancel (pending withdraw)
+ *   - POST  /v1/time-removals         (take part of a tracked block away, with a reason)
+ *   - DELETE /v1/time-removals/:id    (a manager puts removed time back)
  *
  * Each mutation invalidates the day query so the ribbon + heatmap +
  * pending overlay all stay in sync without manual `setState`.
@@ -83,8 +87,9 @@ export function MeTodayScreen() {
   const focusEndMs = parseSearchEpochMs(search.focusEnd);
   const [date, setDate] = useState<string>(searchDate);
   const [targetUserId, setTargetUserId] = useState<string>(searchUserId);
-  const showPicker = isManagerOrAbove(me.role);
-  const editable = targetUserId === me.id || hasCapability(me, 'time.team.edit');
+  // Whoever may edit someone else's time picks whose — among the people the
+  // server says they may change (HR's People list reaches further than that).
+  const showPicker = hasCapability(me, 'time.team.edit');
 
   useEffect(() => {
     setDate(searchDate);
@@ -94,7 +99,13 @@ export function MeTodayScreen() {
     setTargetUserId(searchUserId);
   }, [searchUserId]);
 
-  const usersQ = useQuery({ ...adminUsersQuery<{ users: AdminUser[] }>(), enabled: showPicker });
+  // Also loaded for a deep link to someone else's day (Reports → a member's
+  // day), so the page can name them and know whether it may edit.
+  const usersQ = useQuery({ ...adminUsersQuery<{ users: AdminUser[] }>(), enabled: showPicker || targetUserId !== me.id });
+  const editableUsers = useMemo(() => (usersQ.data?.users ?? []).filter((u) => u.canEdit), [usersQ.data]);
+  const editable =
+    targetUserId === me.id ||
+    (hasCapability(me, 'time.team.edit') && editableUsers.some((u) => u.id === targetUserId));
 
   // Workspace directory for the attendee picker. Available to every
   // authenticated user (server-side handler is /v1/workspace/users) — needed
@@ -172,6 +183,30 @@ export function MeTodayScreen() {
   const deleteManualEntry = useMutation({
     mutationFn: (id: string) => api(`/v1/time-entries/${id}`, { method: 'DELETE' }),
     onSuccess: invalidate,
+  });
+
+  // Removing time changes hours everywhere, so the reports' caches go too.
+  const invalidateHours = useCallback(() => {
+    invalidate();
+    qc.invalidateQueries({ queryKey: ['reports'] });
+  }, [invalidate, qc]);
+
+  const removeTime = useMutation({
+    mutationFn: (vars: { start: number; end: number; reason: string }) => {
+      const body: Record<string, unknown> = {
+        start: new Date(vars.start).toISOString(),
+        end: new Date(vars.end).toISOString(),
+        reason: vars.reason,
+      };
+      if (targetUserId !== me.id) body.userId = targetUserId;
+      return api('/v1/time-removals', { method: 'POST', json: body });
+    },
+    onSuccess: invalidateHours,
+  });
+
+  const restoreRemoval = useMutation({
+    mutationFn: (id: string) => api(`/v1/time-removals/${id}`, { method: 'DELETE' }),
+    onSuccess: invalidateHours,
   });
 
   // ---- Click-to-fill from ribbon --------------------------------------------
@@ -293,7 +328,7 @@ export function MeTodayScreen() {
 
   const isToday = date === todayKey(tz);
   const tzLabel = tz.replace(/_/g, ' ');
-  const isSelf = !targetUser || targetUser.id === me.id;
+  const isSelf = targetUserId === me.id;
   const titleName = targetUser
     ? targetUser.id === me.id
       ? 'Edit Time'
@@ -304,6 +339,11 @@ export function MeTodayScreen() {
   const countedMs = day
     ? day.totals.workedMs + day.totals.meetingMs + day.totals.manualMs
     : 0;
+  const removedMs = day?.totals.invalidatedMs ?? 0;
+  // Putting removed time back adds hours, so it is never your own call (an
+  // admin aside) — the server holds the same line.
+  const canRestore =
+    editable && hasCapability(me, 'time.team.edit') && (me.role === 'ADMIN' || targetUserId !== me.id);
   const calendarWindow = day
     ? {
         startedAt: day.calendarDayStart ?? day.dayStart,
@@ -327,17 +367,19 @@ export function MeTodayScreen() {
           isSelf
             ? 'Review and edit your timesheet.'
             : targetUser
-              ? `Editing ${targetUser.name}’s time with manager scope.`
+              ? editable
+                ? `Editing ${targetUser.name}’s time with manager scope.`
+                : `Viewing ${targetUser.name}’s time.`
               : 'Loading selected teammate…'
         }
         actions={
           <Toolbar className="myd-header-toolbar">
-            {showPicker && usersQ.data && (
+            {showPicker && editableUsers.length > 0 && (
               <PersonPicker
                 className="myd-user-select"
                 aria-label="View someone's day"
                 block={false}
-                users={[...usersQ.data.users].sort((a, b) =>
+                users={[...editableUsers].sort((a, b) =>
                   a.id === me.id ? -1 : b.id === me.id ? 1 : a.name.localeCompare(b.name),
                 )}
                 value={targetUserId}
@@ -378,7 +420,11 @@ export function MeTodayScreen() {
               <Stat
                 label="Total time"
                 value={fmtDurationMs(countedMs)}
-                hint="Tracked + meetings + approved manual"
+                hint={
+                  removedMs > 0
+                    ? `Tracked + meetings + approved manual · ${fmtDurationMs(removedMs)} removed`
+                    : 'Tracked + meetings + approved manual'
+                }
               />
               <Stat
                 label="Tracked work"
@@ -420,6 +466,7 @@ export function MeTodayScreen() {
                 <Tag status="warn" dot>Manual</Tag>
                 <Tag status="danger" dot>Pending</Tag>
                 <Tag status="neutral" dot>Idle</Tag>
+                {removedMs > 0 && <Tag status="neutral" dot className="myd-legend-removed">Removed</Tag>}
               </div>
             </div>
 
@@ -542,6 +589,28 @@ export function MeTodayScreen() {
                   // WORK / MEETING / MANUAL
                   const kind = b.kind === 'MANUAL' ? 'manual_approved' : 'tracked';
                   const rowId = dayBlockRowId(b);
+                  if (b.invalidated) {
+                    // Taken out of the day: shown with its reason, never editable.
+                    return (
+                      <EntryRow
+                        key={rowId}
+                        rowId={rowId}
+                        highlighted={highlightedRowId === rowId}
+                        kind="removed"
+                        block={b}
+                        tasks={tasks}
+                        timeZone={tz}
+                        selfId={me.id}
+                        onRestore={
+                          canRestore
+                            ? async (id) => {
+                                await restoreRemoval.mutateAsync(id);
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  }
                   const isMeeting = b.kind === 'MEETING';
                   return (
                     <EntryRow
@@ -563,6 +632,13 @@ export function MeTodayScreen() {
                         kind === 'manual_approved'
                           ? async (id) => {
                               await deleteManualEntry.mutateAsync(id);
+                            }
+                          : undefined
+                      }
+                      onRemoveTime={
+                        kind === 'tracked'
+                          ? async (vars) => {
+                              await removeTime.mutateAsync(vars);
                             }
                           : undefined
                       }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { AttendanceOverrideCode, DayStatus, WorkingDayKind } from '@grind/types';
+import { displayDayCode, type AttendanceOverrideCode, type DayStatus, type WorkingDayKind } from '@grind/types';
 import type { PunchLookup } from '../attendance/punches';
 import {
   buildMonthPerformance,
@@ -13,6 +13,10 @@ import {
   monthSheetResponse,
   monthPerformanceLeavePairs,
   monthPerformanceSummaryPairs,
+  salaryCutDays,
+  sheetWhy,
+  leaveCounts,
+  type MonthPerformanceDay,
   type MonthPerformanceUser,
 } from './monthPerformance';
 
@@ -382,6 +386,60 @@ describe('the grid', () => {
   });
 });
 
+describe('a full day of leave the balance paid half of', () => {
+  it('reads ½PL, and counts half under PL and half under Leave', () => {
+    expect(displayDayCode('PL_HD/LWP_HD')).toBe('½PL');
+    expect(displayDayCode('PL')).toBe('PL');
+    expect(displayDayCode('LWP')).toBe('L');
+    const day = (code: string) => ({ code, rule: null }) as Pick<MonthPerformanceDay, 'code' | 'rule'>;
+    // One ½PL day, three unpaid days and one fully paid day.
+    expect(leaveCounts([day('PL_HD/LWP_HD'), day('LWP'), day('LWP'), day('LWP'), day('PL')])).toEqual({ pl: 1.5, leave: 3.5 });
+  });
+});
+
+describe('a half day whose leave half the balance paid', () => {
+  const day = (code: string, tag: string | null = null) =>
+    ({ code, rule: tag ? { tag, penaltyDays: 0.5 } : null }) as Pick<MonthPerformanceDay, 'code' | 'rule'>;
+
+  it('reads HD and counts ½ under PL, so PL matches the paid leave', () => {
+    expect(displayDayCode('PL_HD')).toBe('HD');
+    // A manager's two half-day corrections the balance paid for: 1 day of PL.
+    expect(leaveCounts([day('PL_HD'), day('PL_HD')])).toEqual({ pl: 1, leave: 0 });
+  });
+
+  it('counts nothing for an unpaid half day, which the salary cut already carries', () => {
+    expect(leaveCounts([day('LWP_HD'), day('LWP_HD', 'SHORT_DAY')])).toEqual({ pl: 0, leave: 0 });
+  });
+
+  it('keeps leave without approval out of both counts', () => {
+    expect(leaveCounts([day('A'), day('LWP', 'NO_APPLICATION')])).toEqual({ pl: 0, leave: 0 });
+  });
+
+  it('takes PL from what the balance paid when the account is known', () => {
+    const paid = (code: string, paidLeaveDays: number, tag: string | null = null) =>
+      ({ ...day(code, tag), paidLeaveDays }) as Pick<MonthPerformanceDay, 'code' | 'rule' | 'paidLeaveDays'>;
+    // An absence the balance covered reads LWA but was paid; a manager's half
+    // day on a weekly off reads HD but cost the balance nothing.
+    expect(leaveCounts([paid('PL', 1, 'NO_APPLICATION'), paid('PL_HD', 0), paid('PL_HD', 0.5), paid('LWP', 0)]))
+      .toEqual({ pl: 1.5, leave: 1 });
+  });
+
+  it('adds up with every other kind of leave day', () => {
+    expect(leaveCounts([day('PL'), day('PL_HD'), day('PL_HD/LWP_HD'), day('LWP'), day('LWP_HD'), day('P'), day('WO')]))
+      .toEqual({ pl: 2, leave: 1.5 });
+  });
+});
+
+describe('the Why row says when an early log-out was approved', () => {
+  const report = { ruleMinutes: { fullDay: 480, halfDay: 240, lateAllowed: 4, lateGrace: 30 } };
+  it('on its own, beside a rule, and beside a late arrival', () => {
+    expect(sheetWhy(report, { rule: null, earlyLogout: true })).toBe('early out');
+    expect(sheetWhy(report, { rule: { tag: 'SHORT_DAY', penaltyDays: 0.5, minMinutes: 360 }, earlyLogout: true })).toBe('<6h · early out');
+    expect(sheetWhy(report, { rule: null, late: 2, earlyLogout: true })).toBe('late 2 · early out');
+    expect(sheetWhy(report, { rule: null, late: 2 })).toBe('late 2');
+  });
+});
+
 describe('durations are hours, not a time of day', () => {
   it('does not wrap a month total at 24 hours', () => {
     expect(fmtMinutes(146 * 60 + 20)).toBe('146:20');
@@ -544,9 +602,50 @@ describe('the leave account the month left behind', () => {
       ['Leave', '1'],
       ['LWA', '0'],
       ['Late', '0'],
+      // 8 h over the one day worked: the unpaid 3rd is leave, not divided by.
+      ['Avg Hours', '08:00'],
+      ['Manual Time', '00:00'],
       // August has 31 days; one unpaid day.
       ['Payable Days', '30 of 31'],
     ]);
+  });
+
+  it('averages every hour, a Sunday worked included, over working days only, and adds up manual time', () => {
+    const rep = build({
+      // Mon 3 and Tue 4 are working days; Sun 9 is a weekly off somebody worked.
+      dayStatusFor: (_u, date) =>
+        date === '2026-08-03' || date === '2026-08-04' ? status(date, 'WORKING') : date === '2026-08-09' ? status(date, 'WEEKLY_OFF') : null,
+      trackedMsFor: (_u, date) => (date === '2026-08-03' ? 480 : date === '2026-08-04' ? 420 : date === '2026-08-09' ? 120 : 0) * 60_000,
+      manualMsFor: (_u, date) => (date === '2026-08-04' ? 90 * 60_000 : 0),
+    });
+    const pairs = monthPerformanceSummaryPairs(rep, rep.rows[0]!);
+    // (8 h + 7 h + 2 h) / 2 working days.
+    expect(pairs).toContainEqual(['Avg Hours', '08:30']);
+    expect(pairs).toContainEqual(['Manual Time', '01:30']);
+  });
+
+  it('divides by a half day as half and leaves full-day leave out', () => {
+    const halfLeave = (date: string) =>
+      status(date, 'PAID_LEAVE', { portion: 'FIRST_HALF', expectedFraction: 0.5, chargedDays: 0.5 });
+    const rep = build({
+      dayStatusFor: (_u, date) =>
+        date === '2026-08-03' || date === '2026-08-04' ? status(date, 'WORKING')
+          : date === '2026-08-05' ? halfLeave(date)
+            : date === '2026-08-06' ? status(date, 'PAID_LEAVE')
+              : null,
+      trackedMsFor: (_u, date) => (date === '2026-08-03' || date === '2026-08-04' ? 480 : date === '2026-08-05' ? 240 : 0) * 60_000,
+    });
+    // 8 + 8 + 4 = 20 h over P 1 + P 1 + HD 0.5 = 2.5 days; the paid leave day is not divided by.
+    expect(monthPerformanceSummaryPairs(rep, rep.rows[0]!)).toContainEqual(['Avg Hours', '08:00']);
+  });
+
+  it('does not divide by working days still to come', () => {
+    const rep = build({
+      today: '2026-08-04',
+      dayStatusFor: (_u, date) => status(date, 'WORKING'),
+      trackedMsFor: (_u, date) => (date <= '2026-08-04' ? 480 * 60_000 : 0),
+    });
+    expect(monthPerformanceSummaryPairs(rep, rep.rows[0]!)).toContainEqual(['Avg Hours', '08:00']);
   });
 
   it('counts payable days only from the person\'s start date', () => {
@@ -556,6 +655,62 @@ describe('the leave account the month left behind', () => {
     });
     // 22–31 August is 10 days; one of them unpaid.
     expect(monthPerformanceSummaryPairs(rep, rep.rows[0]!)).toContainEqual(['Payable Days', '9 of 10']);
+  });
+
+  it('counts payable days only up to today in a month still running', () => {
+    const rep = build({
+      today: '2026-08-20',
+      dayStatusFor: (_u, date) => (date === '2026-08-05' ? status(date, 'UNPAID_LEAVE') : null),
+    });
+    // 1–20 August is 20 days; one of them unpaid. The 11 days to come are not paid yet.
+    expect(monthPerformanceSummaryPairs(rep, rep.rows[0]!)).toContainEqual(['Payable Days', '19 of 20']);
+  });
+
+  it('cuts a day a manager marked absent once the rules are on', () => {
+    // Found on the Nov 2026 sheet: a manager's "A" on a working day is
+    // LWA on the sheet, and it has to cost a day of salary like any other
+    // leave without approval — not be left out of the cut.
+    const rep = build({
+      rulesFrom: '2026-08-01',
+      dayStatusFor: (_u, date) =>
+        date === '2026-08-03' ? status(date, 'WORKING') : date === '2026-08-04' ? status(date, 'UNPAID_LEAVE') : null,
+      overrideFor: (_u, date) => (date === '2026-08-03' ? { code: 'A', computedCode: 'LWP' } : null),
+    });
+    const row = rep.rows[0]!;
+    expect(row.days.find((d) => d.date === '2026-08-03')!.code).toBe('A');
+    expect(row.totals.chargedAbsent).toBe(1);
+    expect(salaryCutDays(row.totals)).toBe(2);
+    const pairs = monthPerformanceSummaryPairs(rep, row);
+    expect(pairs).toContainEqual(['LWA', '1']);
+    expect(pairs).toContainEqual(['Payable Days', '29 of 31']);
+  });
+
+  it('cuts nothing for an absent day before the rules start', () => {
+    // Before the rules an absent day only means nothing was tracked — the
+    // tracker was still being rolled out — so it costs no salary.
+    const rep = build({
+      rulesFrom: '2026-08-10',
+      dayStatusFor: (_u, date) => (date === '2026-08-03' || date === '2026-08-12' ? status(date, 'WORKING') : null),
+      overrideFor: (_u, date) => (date === '2026-08-12' ? { code: 'A', computedCode: 'LWP' } : null),
+    });
+    const row = rep.rows[0]!;
+    expect(row.totals.absent).toBe(2);
+    expect(row.totals.chargedAbsent).toBe(1);
+    expect(monthPerformanceSummaryPairs(rep, row)).toContainEqual(['Payable Days', '30 of 31']);
+
+    // A day the rules do not judge (an exempt person) reads absent but is
+    // nobody's call that it was: no cut either.
+    const exempt = build({
+      rulesFrom: '2026-08-01',
+      dayStatusFor: (_u, date) => (date === '2026-08-03' ? status(date, 'WORKING') : null),
+    });
+    expect(exempt.rows[0]!.totals.absent).toBe(1);
+    expect(exempt.rows[0]!.totals.chargedAbsent).toBe(0);
+    expect(monthPerformanceSummaryPairs(exempt, exempt.rows[0]!)).toContainEqual(['Payable Days', '31 of 31']);
+
+    const before = build({ dayStatusFor: (_u, date) => (date === '2026-08-03' ? status(date, 'WORKING') : null) });
+    expect(before.rows[0]!.totals.absent).toBe(1);
+    expect(monthPerformanceSummaryPairs(before, before.rows[0]!)).toContainEqual(['Payable Days', '31 of 31']);
   });
 
   it('falls back to the ledger balance without the walk, and says nothing with neither', () => {

@@ -9,7 +9,12 @@ import type {
   MonitoringSettingsAuditListResponse,
   WorkspacePolicyDto,
 } from '@grind/types';
-import { IDLE_THRESHOLD_OPTIONS, SCREENSHOT_INTERVAL_OPTIONS, minToHhmm } from '@grind/types';
+import {
+  EARLY_LOGOUT_FULL_DAY_MINUTES,
+  EARLY_LOGOUT_HALF_DAY_MINUTES,
+  IDLE_THRESHOLD_OPTIONS,
+  SCREENSHOT_INTERVAL_OPTIONS,
+} from '@grind/types';
 import { api } from '../lib/api';
 import { adminLeavePolicyQuery, monitoringAuditsQuery, workspacePolicyQuery } from '../lib/queries';
 import {
@@ -34,6 +39,7 @@ import {
   StatRow,
 } from '../ui';
 import type { Rail } from '../ui';
+import { AccessRecipientsCard, TicketRecipientsCard } from './AccessRecipients';
 import './policy.css';
 
 const RETENTION_OPTIONS = [30, 60, 90, 180, 365];
@@ -240,8 +246,13 @@ export function PolicyScreen() {
                   value={leaveQ.data.attendanceRulesFrom ?? 'Off'}
                   hint={leaveQ.data.attendanceRulesFrom ? 'Every working day since' : 'No day is charged'}
                 />
-                <PolicyRule label="Full day" value={formatMinutes(leaveQ.data.fullDayMinMinutes)} hint="Less is a half day" />
-                <PolicyRule label="Half day" value={formatMinutes(leaveQ.data.halfDayMinMinutes)} hint="Less is a full leave" />
+                <PolicyRule label="Full day" value={formatMinutes(leaveQ.data.fullDayMinMinutes)} hint={minimumsHint(leaveQ.data, 'full')} />
+                <PolicyRule label="Half day" value={formatMinutes(leaveQ.data.halfDayMinMinutes)} hint={minimumsHint(leaveQ.data, 'half')} />
+                <PolicyRule
+                  label="Sandwich"
+                  value={leaveQ.data.sandwichRuleFrom ?? 'Off'}
+                  hint={leaveQ.data.sandwichRuleFrom ? 'Away both sides → days off between are leave' : 'Days off never charged'}
+                />
               </div>
             </Card>
             <Card title="Approvals" className="pol-card-compact" action={<Tag mono>Lark</Tag>}>
@@ -252,15 +263,23 @@ export function PolicyScreen() {
                   hint="Tracked time with no punch"
                 />
                 <PolicyRule
+                  label="Early log-out"
+                  value={`${formatMinutes(EARLY_LOGOUT_FULL_DAY_MINUTES)} / ${formatMinutes(EARLY_LOGOUT_HALF_DAY_MINUTES)}`}
+                  hint="Approved in Lark · full / half day that day"
+                />
+                <PolicyRule
                   label="Late allowed"
                   value={`${leaveQ.data.lateAllowedPerMonth} / month`}
-                  hint={`Then ½ day each · ${leaveQ.data.lateGraceMinutes}m grace · half-day after ${minToHhmm(leaveQ.data.halfDayLateAfterMinute)}`}
+                  hint={`Then ½ day each · ${leaveQ.data.lateGraceMinutes}m grace · never on a half day`}
                 />
                 <PolicyRule label="Charged to" value="Balance" hint="LWP once it runs out" />
               </div>
             </Card>
           </div>
         )}
+
+        <AccessRecipientsCard />
+        <TicketRecipientsCard />
 
         <div className="pol-grid">
           <Card title="Workspace defaults" className="pol-card-compact" action={<Tag mono>New members</Tag>}>
@@ -496,6 +515,7 @@ function formatAuditTime(value: string, timeZone: string): string {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    hour12: true,
     timeZone,
   }).format(new Date(value));
 }
@@ -572,6 +592,20 @@ function MonitoringRiskModal({
  * Charges are real — a day that falls short draws on the leave balance — so the
  * dialog says so in plain words before anybody saves.
  */
+/** Where today's minimum came from, when it has changed before. */
+function minimumsHint(policy: LeavePolicyDto, which: 'full' | 'half'): string {
+  const base = which === 'full' ? 'Less is a half day' : 'Less is a full leave';
+  const last = policy.minimumsHistory.at(-1);
+  if (!last) return base;
+  const before = which === 'full' ? last.fullDayMinMinutes : last.halfDayMinMinutes;
+  return `${base} · from ${last.until} (was ${formatMinutes(before)})`;
+}
+
+/** Today as YYYY-MM-DD on this device. */
+function localDateKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function AttendanceRulesModal({
   policy,
   saving,
@@ -588,31 +622,36 @@ function AttendanceRulesModal({
   const [from, setFrom] = useState(policy.attendanceRulesFrom ?? '');
   const [fullDay, setFullDay] = useState(String(policy.fullDayMinMinutes));
   const [halfDay, setHalfDay] = useState(String(policy.halfDayMinMinutes));
+  // New minimums apply from a date; days before it keep the old ones.
+  const lastChange = policy.minimumsHistory.at(-1)?.until ?? null;
+  const [minimumsFrom, setMinimumsFrom] = useState(localDateKey(new Date()));
+  const [sandwichFrom, setSandwichFrom] = useState(policy.sandwichRuleFrom ?? '');
   const [wfh, setWfh] = useState(policy.wfhRequiresApproval);
   const [lateAllowed, setLateAllowed] = useState(String(policy.lateAllowedPerMonth));
   const late = Number.parseInt(lateAllowed, 10);
   const [graceText, setGraceText] = useState(String(policy.lateGraceMinutes));
   const grace = Number.parseInt(graceText, 10);
-  const [halfLateText, setHalfLateText] = useState(minToHhmm(policy.halfDayLateAfterMinute));
-  const halfLate = clockMinutes(halfLateText);
 
   const full = Number.parseInt(fullDay, 10);
   const half = Number.parseInt(halfDay, 10);
+  const minimumsChanged = full !== policy.fullDayMinMinutes || half !== policy.halfDayMinMinutes;
+  const minimumsFromValid = !minimumsChanged || (/^\d{4}-\d{2}-\d{2}$/u.test(minimumsFrom) && (!lastChange || minimumsFrom >= lastChange));
   const valid =
     Number.isFinite(full) && Number.isFinite(half) && half >= 0 && full <= 1440 && half <= full &&
+    minimumsFromValid &&
     Number.isFinite(late) && late >= 0 && late <= 31 &&
-    Number.isFinite(grace) && grace >= 0 && grace <= 240 &&
-    halfLate !== null;
+    Number.isFinite(grace) && grace >= 0 && grace <= 240;
 
   function submit() {
     onSave({
       attendanceRulesFrom: from.trim() === '' ? null : from,
       fullDayMinMinutes: full,
       halfDayMinMinutes: half,
+      ...(minimumsChanged ? { minimumsFrom } : {}),
+      sandwichRuleFrom: sandwichFrom.trim() === '' ? null : sandwichFrom,
       wfhRequiresApproval: wfh,
       lateAllowedPerMonth: late,
       lateGraceMinutes: grace,
-      halfDayLateAfterMinute: halfLate,
     });
   }
 
@@ -646,14 +685,22 @@ function AttendanceRulesModal({
               <Field label="Half day" hint={Number.isFinite(half) ? `${formatMinutes(half)} — less is a full leave.` : 'Minutes.'}>
                 <Input className="pol-input-mono" value={halfDay} onChange={(e) => setHalfDay(e.target.value)} inputMode="numeric" />
               </Field>
+              {minimumsChanged && (
+                <Field
+                  label="New minimums from"
+                  hint={`Days before keep ${formatMinutes(policy.fullDayMinMinutes)} / ${formatMinutes(policy.halfDayMinMinutes)}.`}
+                >
+                  <Input className="pol-input-mono" type="date" value={minimumsFrom} onChange={(e) => setMinimumsFrom(e.target.value)} />
+                </Field>
+              )}
+              <Field label="Sandwich rule from" hint="Away in full on both working days around a week off or holiday → those days off are leave. Empty turns it off.">
+                <Input className="pol-input-mono" type="date" value={sandwichFrom} onChange={(e) => setSandwichFrom(e.target.value)} />
+              </Field>
               <Field label="Late allowed" hint="A month. Each one after is half a day.">
                 <Input className="pol-input-mono" value={lateAllowed} onChange={(e) => setLateAllowed(e.target.value)} inputMode="numeric" />
               </Field>
               <Field label="Late grace" hint="Minutes a punch-in may run past shift start, for everyone.">
                 <Input className="pol-input-mono" value={graceText} onChange={(e) => setGraceText(e.target.value)} inputMode="numeric" />
-              </Field>
-              <Field label="Late on half-day leave" hint="First-half leave: punching in after this time is late. No grace.">
-                <Input className="pol-input-mono" type="time" value={halfLateText} onChange={(e) => setHalfLateText(e.target.value)} />
               </Field>
             </div>
           </section>
@@ -675,7 +722,8 @@ function AttendanceRulesModal({
           {!valid && (
             <Banner status="warn">
               The half-day minimum has to be at most the full-day minimum, late allowed 0–31, grace 0–240 minutes,
-              and the half-day late time a valid time.
+              the half-day late time a valid time, and new minimums can start no earlier than the last change
+              {lastChange ? ` (${lastChange})` : ''}.
             </Banner>
           )}
           {error && <Banner status="danger">{error}</Banner>}
@@ -771,11 +819,3 @@ function PolicyIcon({ children }: { children: ReactNode }) {
   return <span className="pol-icon" aria-hidden>{children}</span>;
 }
 
-/** "14:00" → 840; null when it is not a time. */
-function clockMinutes(text: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/u.exec(text.trim());
-  if (!m) return null;
-  const h = Number.parseInt(m[1]!, 10);
-  const min = Number.parseInt(m[2]!, 10);
-  return h < 24 && min < 60 ? h * 60 + min : null;
-}

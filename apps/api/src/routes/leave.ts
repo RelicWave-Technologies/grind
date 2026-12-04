@@ -6,12 +6,15 @@ import {
   PatchHolidaySchema,
   PatchLeavePolicySchema,
   SignedLeaveDaysSchema,
+  parseMinimumsHistory,
   leaveDaysSchema,
   todayKey,
   type HolidayDto,
   type LeaveBalanceDto,
 } from '@grind/types';
 import { z } from 'zod';
+import { nextMinimumsHistory } from '../attendance/minimums';
+import { requestRuleReconcile } from '../attendance/ruleScheduler';
 import { requireAccessToken } from '../middleware/auth';
 import { readMemoScope } from '../lib/readMemo';
 import { attachScope, requireAdmin } from '../middleware/scope';
@@ -21,6 +24,7 @@ import {
   leaveDateRange,
   loadBalance,
   loadApprovedWfh,
+  loadApprovedEarlyLogout,
   loadBalances,
   loadLedgerEntries,
   loadOrCreateLeavePolicy,
@@ -124,7 +128,7 @@ leaveRouter.get('/calendar', readMemoScope, async (req, res, next) => {
       return res.status(400).json({ error: 'range_too_long', maxDays: MAX_RANGE_DAYS });
     }
 
-    const [calendar, wfhApproved, users, holidays] = await Promise.all([
+    const [calendar, wfhApproved, earlyLogoutApproved, users, holidays] = await Promise.all([
       loadWorkingCalendar({
         workspaceId: req.scope.workspaceId,
         tz: req.scope.workspaceTimezone,
@@ -133,6 +137,12 @@ leaveRouter.get('/calendar', readMemoScope, async (req, res, next) => {
         to: parsed.data.to,
       }),
       loadApprovedWfh({
+        workspaceId: req.scope.workspaceId,
+        userIds: req.scope.userIds,
+        from: parsed.data.from,
+        to: parsed.data.to,
+      }),
+      loadApprovedEarlyLogout({
         workspaceId: req.scope.workspaceId,
         userIds: req.scope.userIds,
         from: parsed.data.from,
@@ -163,6 +173,9 @@ leaveRouter.get('/calendar', readMemoScope, async (req, res, next) => {
     // wins over WFH: a leave day is never WORKING, and leave is what the
     // balance and the month sheet charge, so that is what the day must read as.
     const wfh: Record<string, string[]> = {};
+    // Approved early log-outs, on any day the person was due to work at all —
+    // a half-day leave day included, since its working half can end early too.
+    const earlyLogout: Record<string, string[]> = {};
     for (const u of users) {
       const statuses = calendar.dayStatuses(u.id, dates);
       const rows = statuses
@@ -171,6 +184,8 @@ leaveRouter.get('/calendar', readMemoScope, async (req, res, next) => {
       if (rows.length) away[u.id] = rows;
       const home = statuses.filter((d) => d.kind === 'WORKING' && wfhApproved(u.id, d.date)).map((d) => d.date);
       if (home.length) wfh[u.id] = home;
+      const early = statuses.filter((d) => d.expectedFraction > 0 && earlyLogoutApproved(u.id, d.date)).map((d) => d.date);
+      if (early.length) earlyLogout[u.id] = early;
     }
 
     res.json({
@@ -180,6 +195,7 @@ leaveRouter.get('/calendar', readMemoScope, async (req, res, next) => {
       users,
       away,
       wfh,
+      earlyLogout,
       holidays: holidays.map(toHolidayDto),
     });
   } catch (err) {
@@ -337,11 +353,28 @@ adminLeaveRouter.patch('/policy', requireAdmin, async (req, res, next) => {
     if (!parsed.success) {
       return res.status(400).json({ error: 'invalid_body', detail: parsed.error.issues[0]?.message });
     }
-    await loadOrCreateLeavePolicy(req.scope.workspaceId);
+    const current = await loadOrCreateLeavePolicy(req.scope.workspaceId);
+    const { minimumsFrom, ...data } = parsed.data;
+    const history = nextMinimumsHistory({
+      current: {
+        fullDayMinMinutes: current.fullDayMinMinutes,
+        halfDayMinMinutes: current.halfDayMinMinutes,
+      },
+      history: parseMinimumsHistory(current.minimumsHistory),
+      next: {
+        fullDayMinMinutes: data.fullDayMinMinutes ?? current.fullDayMinMinutes,
+        halfDayMinMinutes: data.halfDayMinMinutes ?? current.halfDayMinMinutes,
+      },
+      from: minimumsFrom ?? todayKey(req.scope.workspaceTimezone),
+    });
+    if ('error' in history) return res.status(400).json({ error: history.error });
     const updated = await prisma.leavePolicy.update({
       where: { workspaceId: req.scope.workspaceId },
-      data: parsed.data,
+      data: { ...data, ...(history.changed ? { minimumsHistory: history.eras } : {}) },
     });
+    // New minimums or a new sandwich date change verdicts; write them soon
+    // rather than at the next half-hour sweep.
+    requestRuleReconcile(req.scope.workspaceId);
     res.json(toLeavePolicyDto(updated));
   } catch (err) {
     next(err);

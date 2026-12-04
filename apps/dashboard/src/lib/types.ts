@@ -6,6 +6,7 @@
  */
 
 import type { PersonFacets } from '@grind/types/auth';
+import type { TimeRemovalInfo } from '@grind/types';
 
 type BlockKind = 'WORK' | 'MEETING' | 'MANUAL' | 'IDLE_TRIMMED' | 'PENDING' | 'GAP';
 
@@ -19,12 +20,14 @@ export interface DayBlock {
   taskSummary?: string | null;
   notes?: string | null;
   isOpen?: boolean;
-  /** A reviewer invalidated these minutes: still drawn, never in the totals. */
+  /** These minutes were removed or invalidated: still drawn, never in the totals. */
   invalidated?: boolean;
+  /** Why an invalidated block does not count: who removed it, when, and their reason. */
+  removal?: TimeRemovalInfo;
   attendeeIds?: string[];
   /** ManualTimeRequest id for PENDING and approved MANUAL blocks. */
   requestId?: string;
-  /** PENDING blocks only: the request reason (shown + editable inline). */
+  /** The request reason: PENDING blocks (editable inline) and approved MANUAL blocks (read-only). */
   reason?: string;
 }
 
@@ -101,7 +104,7 @@ export interface WorkspaceUser {
   name: string;
   email: string;
   avatarUrl?: string | null;
-  role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+  role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +214,12 @@ export interface ActivityFlag {
 // Admin CRUD: Teams + User patches
 // ---------------------------------------------------------------------------
 
+/** An employer inside the workspace (EMIAC, MACOBS). */
+export interface Unit {
+  id: string;
+  name: string;
+}
+
 export interface Team {
   id: string;
   name: string;
@@ -219,7 +228,7 @@ export interface Team {
     name: string;
     email: string;
     avatarUrl: string | null;
-    role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+    role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
     teamId: string | null;
   }>;
   managerIds: string[];
@@ -335,6 +344,12 @@ export interface LeaveCalendarResponse {
    * are working, so they are kept apart from `away`.
    */
   wfh: Record<string, string[]>;
+  /**
+   * userId -> the YYYY-MM-DD days with an approved early log-out (Lark) in
+   * range, on days the person was due to work. Those days are judged on the
+   * lower early log-out minimums.
+   */
+  earlyLogout?: Record<string, string[]>;
   holidays: HolidayDto[];
 }
 

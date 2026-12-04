@@ -17,6 +17,7 @@ model Workspace {
 
   users                     User[]
   teams                     Team[]
+  units                     Unit[]
   teamManagers              TeamManager[]
   shifts                    Shift[]
   monthPointers             MonthPerformancePointer[]
@@ -41,9 +42,14 @@ model Workspace {
   leaveLedgerEntries        LeaveLedgerEntry[]
   attendancePunches         AttendancePunch[]
   wfhRequests               WfhRequest[]
+  earlyLogoutRequests       EarlyLogoutRequest[]
   attendanceOverrides       AttendanceOverride[]
   attendanceOverrideEvents  AttendanceOverrideEvent[]
   agentCommands             AgentCommand[]
+  tickets                   Ticket[]
+  ticketDrafts              TicketDraft[]
+  supportChats              SupportChat[]
+  ticketDigests             TicketDigest[]
 }
 
 /// Workspace-wide capture policy. A single row per workspace (unique on
@@ -75,6 +81,11 @@ model WorkspacePolicy {
   /// Workspace default idle threshold for newly-created members.
   /// Per-member overrides live on User.idleThresholdMin.
   defaultIdleThresholdMin      Int       @default(5)
+  /// Who gets the Lark card when a new person asks for access. Empty = every
+  /// active admin. Only admins can approve, so only admin ids are kept.
+  accessRequestRecipientIds    String[]  @default([])
+  /// Admins who get a pinned Lark card for every support ticket. Empty = every active admin.
+  ticketAdminIds               String[]  @default([])
   createdAt                    DateTime  @default(now())
   updatedAt                    DateTime  @updatedAt
 }
@@ -146,6 +157,8 @@ enum Role {
   ADMIN
   MANAGER
   MEMBER
+  /// Manages People and reads every report; none of the admin's settings.
+  HR
 }
 
 enum ActivityRoleTitle {
@@ -189,6 +202,21 @@ model Team {
   updatedAt       DateTime         @updatedAt
 
   @@index([workspaceId])
+}
+
+/// An employer inside the workspace (EMIAC, MACOBS). The workspace runs two
+/// companies under one roof, and teams do not divide along company lines —
+/// Media Buying holds people from both — so the company sits on the person.
+/// HR reads and downloads the month sheet one unit at a time.
+model Unit {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  members     User[]    @relation("UnitMembers")
+  createdAt   DateTime  @default(now())
+
+  @@unique([workspaceId, name])
 }
 
 /// Team management assignment. Product rule for v1: one team can have many
@@ -253,6 +281,9 @@ model User {
   /// scoping applies; admin sees them, no manager does).
   teamId                   String?
   team                     Team?              @relation("TeamMembers", fields: [teamId], references: [id], onDelete: SetNull)
+  /// Which employer this person works for (see Unit). NULL = not yet set.
+  unitId                   String?
+  unit                     Unit?              @relation("UnitMembers", fields: [unitId], references: [id], onDelete: SetNull)
   /// Deprecated: old direct-manager pointer. v1 org scope and manual-time
   /// approval now resolve through TeamManager + User.teamId.
   managerId                String?
@@ -293,9 +324,8 @@ model User {
   /// inherits the workspace policy. Like the accrual rate, this varies by which
   /// company somebody belongs to, and teams do not divide along company lines.
   ///
-  /// Two per-person overrides on the same axis is the shape of a missing
-  /// concept: this workspace holds two employers, and neither Team nor
-  /// Workspace models that. Worth naming properly if a third rule appears.
+  /// Two per-person overrides on the same axis: both really follow the
+  /// person's Unit. They stay per-person until a third rule moves them there.
   lastSaturdayOffOverride  Boolean?
   /// How the attendance rules treat this person. STANDARD gets every rule;
   /// REMOTE works away from the office by arrangement, so a day with no punch
@@ -379,6 +409,8 @@ model User {
   manualTimeRequests               ManualTimeRequest[]       @relation("MtrRequester")
   manualTimeApprovals              ManualTimeRequest[]       @relation("MtrApprover")
   manualTimeDecisions              ManualTimeRequest[]       @relation("MtrDecider")
+  accessRequest                    AccessRequest?            @relation("AccessRequester")
+  accessDecisions                  AccessRequest[]           @relation("AccessDecider")
   managedTeamAssignment            TeamManager?
   activityFlags                    ActivityFlag[]            @relation("FlagSubject")
   resolvedFlags                    ActivityFlag[]            @relation("FlagResolver")
@@ -401,17 +433,26 @@ model User {
   companyHolidaysCreated           CompanyHoliday[]          @relation("HolidayCreator")
   attendancePunches                AttendancePunch[]
   wfhRequests                      WfhRequest[]
+  earlyLogoutRequests              EarlyLogoutRequest[]
   attendanceOverrides              AttendanceOverride[]      @relation("AttendanceOverrideSubject")
   attendanceOverridesAuthored      AttendanceOverride[]      @relation("AttendanceOverrideAuthor")
   attendanceOverrideEvents         AttendanceOverrideEvent[] @relation("AttendanceOverrideEventSubject")
   attendanceOverrideEventsAuthored AttendanceOverrideEvent[] @relation("AttendanceOverrideEventAuthor")
   agentCommands                    AgentCommand[]            @relation("AgentCommandTarget")
   agentCommandsRequested           AgentCommand[]            @relation("AgentCommandRequester")
+  ticketsRequested                 Ticket[]                  @relation("TicketRequester")
+  ticketsCreated                   Ticket[]                  @relation("TicketCreator")
+  ticketsAssigned                  Ticket[]                  @relation("TicketAssignee")
+  ticketEvents                     TicketEvent[]             @relation("TicketEventActor")
+  ticketAttachments                TicketAttachment[]        @relation("TicketAttachmentUploader")
+  ticketDrafts                     TicketDraft[]
+  supportChats                     SupportChat[]
 
   @@index([workspaceId])
   @@index([teamId])
   @@index([managerId])
   @@index([shiftId])
+  @@index([unitId])
   @@index([workspaceId, agentState, agentLastSeenAt])
 }
 
@@ -654,6 +695,93 @@ model LarkOAuthToken {
 enum ProvisioningStatus {
   PENDING // created on first Lark login; no session until setup or activation
   ACTIVE // admin completed setup/activated access (or bootstrap admin); may sign in
+}
+
+enum AccessRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AccessDecisionSource {
+  LARK_CARD
+  DASHBOARD
+}
+
+/// One per person who signed in with Lark and landed PENDING. Workspace admins
+/// get a Lark card for it; the row records who let the person in (or turned
+/// them away), from where, and with which team and shift.
+model AccessRequest {
+  id          String                @id @default(cuid())
+  userId      String                @unique
+  user        User                  @relation("AccessRequester", fields: [userId], references: [id], onDelete: Cascade)
+  status      AccessRequestStatus   @default(PENDING)
+  decidedById String?
+  decidedBy   User?                 @relation("AccessDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  decidedVia  AccessDecisionSource?
+  decidedAt   DateTime?
+  /// Team and shift the Lark approver picked (null for a dashboard decision).
+  teamId      String?
+  shiftId     String?
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  messages     AccessRequestLarkMessage[]
+  outboxEvents AccessRequestLarkOutboxEvent[]
+
+  @@index([status])
+}
+
+enum AccessRequestLarkMessageStatus {
+  PENDING
+  SENT
+  SEND_FAILED
+  UPDATE_FAILED
+  DECIDED
+  /// Older than Lark's 14-day update window; left as it was.
+  EXPIRED
+}
+
+/// One admin's copy of an access-request card.
+model AccessRequestLarkMessage {
+  id              String                         @id @default(cuid())
+  accessRequestId String
+  accessRequest   AccessRequest                  @relation(fields: [accessRequestId], references: [id], onDelete: Cascade)
+  recipientOpenId String
+  messageId       String?                        @unique
+  status          AccessRequestLarkMessageStatus @default(PENDING)
+  attempts        Int                            @default(0)
+  lastError       String?
+  sentAt          DateTime?
+  createdAt       DateTime                       @default(now())
+  updatedAt       DateTime                       @updatedAt
+
+  @@unique([accessRequestId, recipientOpenId])
+  @@index([status, updatedAt])
+}
+
+enum AccessRequestLarkOutboxKind {
+  SEND_CARDS
+  FINALIZE_CARDS
+}
+
+model AccessRequestLarkOutboxEvent {
+  id              String                      @id @default(cuid())
+  accessRequestId String
+  accessRequest   AccessRequest               @relation(fields: [accessRequestId], references: [id], onDelete: Cascade)
+  kind            AccessRequestLarkOutboxKind
+  status          ManualTimeLarkOutboxStatus  @default(PENDING)
+  attempts        Int                         @default(0)
+  nextRunAt       DateTime                    @default(now())
+  lockedAt        DateTime?
+  lockedBy        String?
+  lastError       String?
+  processedAt     DateTime?
+  createdAt       DateTime                    @default(now())
+  updatedAt       DateTime                    @updatedAt
+
+  @@index([status, nextRunAt, createdAt])
+  @@index([accessRequestId])
 }
 
 /// Short-lived, single-use handoff codes for the DESKTOP AGENT's Lark login.
@@ -1180,22 +1308,26 @@ model ActivityFlag {
   @@index([status, createdAt])
 }
 
-/// Immutable audit record that removes a reviewed anti-cheat window from
-/// counted totals without deleting raw TimeEntry/Screenshot/ActivitySample rows.
+/// A window of a person's time that is kept and drawn but never counted. Made
+/// by a reviewer resolving an anti-cheat flag, or by a person removing part of
+/// their own tracked time on Edit Time. Raw TimeEntry/Screenshot/ActivitySample
+/// rows are never deleted.
 model TimeInvalidation {
-  id              String       @id @default(cuid())
+  id              String        @id @default(cuid())
   workspaceId     String
-  workspace       Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  flagId          String       @unique
-  flag            ActivityFlag @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  workspace       Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// The flag whose review made this invalidation. NULL when a person removed
+  /// the time themselves on Edit Time (or a manager did it for them there).
+  flagId          String?       @unique
+  flag            ActivityFlag? @relation(fields: [flagId], references: [id], onDelete: Cascade)
   userId          String
-  user            User         @relation("TimeInvalidationSubject", fields: [userId], references: [id], onDelete: Cascade)
+  user            User          @relation("TimeInvalidationSubject", fields: [userId], references: [id], onDelete: Cascade)
   windowStart     DateTime
   windowEnd       DateTime
   invalidatedById String?
-  invalidatedBy   User?        @relation("TimeInvalidationActor", fields: [invalidatedById], references: [id], onDelete: SetNull)
+  invalidatedBy   User?         @relation("TimeInvalidationActor", fields: [invalidatedById], references: [id], onDelete: SetNull)
   reason          String
-  createdAt       DateTime     @default(now())
+  createdAt       DateTime      @default(now())
 
   @@index([workspaceId, windowStart])
   @@index([userId, windowStart])
@@ -1313,21 +1445,21 @@ enum LeaveLedgerKind {
 /// worksheet) for the same reason those two are separate from each other:
 /// different owner, different cadence of change, different blast radius.
 model LeavePolicy {
-  id                   String    @id @default(cuid())
-  workspaceId          String    @unique
-  workspace            Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id                     String    @id @default(cuid())
+  workspaceId            String    @unique
+  workspace              Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   /// Days granted per calendar month. Stored on the 0.5 grid like everything else.
-  monthlyAccrualDays   Float     @default(1)
+  monthlyAccrualDays     Float     @default(1)
   /// Whether an unused balance survives the year end. Carry-forward is not
   /// really a feature — it is what happens when nothing resets — so turning
   /// this OFF is the case that needs code (an expiry ADJUSTMENT entry).
-  carryForward         Boolean   @default(true)
+  carryForward           Boolean   @default(true)
   /// Ceiling on the carried balance in days. NULL = uncapped.
-  carryForwardCapDays  Float?
+  carryForwardCapDays    Float?
   /// May an approved request take a balance below zero?
-  allowNegativeBalance Boolean   @default(false)
+  allowNegativeBalance   Boolean   @default(false)
   /// Accrue for the joining month itself, or start the month after.
-  accrueOnJoinMonth    Boolean   @default(true)
+  accrueOnJoinMonth      Boolean   @default(true)
   /// The month leave accounting begins, as YYYY-MM. NULL = from each person's
   /// joining month, which is the original behaviour.
   ///
@@ -1336,42 +1468,52 @@ model LeavePolicy {
   /// is left out of the balance. The rows stay — this is a statement about what
   /// counts, not an instruction to destroy history, and somebody auditing last
   /// quarter can still see what was there.
-  ledgerStartMonth     String?
+  ledgerStartMonth       String?
   /// Extra paid-leave days granted on a person's birthday, once a year.
   /// 0 turns it off, which is the default for a workspace that has not asked
   /// for it. Granted on the day itself, and never before `ledgerStartMonth`.
-  birthdayLeaveDays    Float     @default(0)
+  birthdayLeaveDays      Float     @default(0)
   /// Company-wide: the last Saturday of each month is not a working day. A
   /// weekly shift pattern has no way to express a monthly exception, so the
   /// rule lives here and the Working Calendar applies it.
-  lastSaturdayOff      Boolean   @default(false)
+  lastSaturdayOff        Boolean   @default(false)
   /// First business date (YYYY-MM-DD) the attendance rules judge. NULL = the
   /// rules are off and no day is charged for falling short.
   ///
   /// The rules turn a short day, an unapproved work-from-home day or an absence
   /// with no approved application into leave drawn from this same balance, which
   /// is why they live beside it rather than on a policy of their own.
-  attendanceRulesFrom  String?
+  attendanceRulesFrom    String?
   /// Tracked minutes a full working day needs. Short of it the day is half a
   /// day of leave; short of `halfDayMinMinutes` too, a whole one.
-  fullDayMinMinutes    Int       @default(420)
+  fullDayMinMinutes      Int       @default(420)
   /// Tracked minutes the working half of an approved half-day leave needs, and
   /// the floor below which a full working day becomes a full leave.
-  halfDayMinMinutes    Int       @default(210)
+  halfDayMinMinutes      Int       @default(210)
+  /// Earlier minimums, as [{ until, fullDayMinMinutes, halfDayMinMinutes }]
+  /// oldest first: a date before an era's `until` is judged on that era's
+  /// numbers, a date after the last one on the two columns above. Changing the
+  /// minimums appends the old pair here, so a day already judged keeps its
+  /// verdict.
+  minimumsHistory        Json      @default("[]")
+  /// First business date (YYYY-MM-DD) the sandwich rule judges: a Sunday
+  /// between a Saturday and a Monday the person was away for in full (both
+  /// normal working days) is a day of leave too. NULL = off.
+  sandwichRuleFrom       String?
   /// Working from home without an approved request counts as leave.
-  wfhRequiresApproval  Boolean   @default(true)
+  wfhRequiresApproval    Boolean   @default(true)
   /// Late arrivals a month that cost nothing. From the next one on, each late
   /// arrival is half a day of leave.
-  lateAllowedPerMonth  Int       @default(4)
+  lateAllowedPerMonth    Int       @default(4)
   /// Minutes after the shift start that a punch-in still counts as on time —
   /// the same for everyone, whatever buffer an individual shift carries.
   /// Lateness is judged by the door punch-in, not by when Timo work started.
-  lateGraceMinutes     Int       @default(30)
+  lateGraceMinutes       Int       @default(30)
   /// On a first-half leave day, the clock time (minutes after midnight) the
   /// punch-in must beat — no grace. 840 = 14:00.
-  halfDayLateAfterMinute Int     @default(840)
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  halfDayLateAfterMinute Int       @default(840)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 }
 
 /// A company holiday. Paid for everyone and it must never consume anybody's
@@ -1473,6 +1615,32 @@ model WfhRequest {
   updatedAt        DateTime           @updatedAt
 
   @@index([workspaceId, startDate, endDate])
+  @@index([userId, status])
+}
+
+/// An early log-out request mirrored from Lark's "Early Log-Out Request"
+/// approval: permission to leave before the day's hours are in. An approved one
+/// judges that day on the lower early log-out minimums (see
+/// apps/api/src/attendance/rules.ts).
+model EarlyLogoutRequest {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The business date the person leaves early on. The form is one day.
+  date             DateTime           @db.Date
+  reason           String
+  status           LeaveRequestStatus @default(PENDING)
+  /// When the person submitted it in Lark — not when Timo first saw it.
+  appliedAt        DateTime?
+  larkInstanceCode String             @unique
+  larkApprovalCode String?
+  larkSyncedAt     DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([workspaceId, date])
   @@index([userId, status])
 }
 
@@ -1748,4 +1916,315 @@ model AgentCommand {
 
   @@index([userId, status])
   @@index([workspaceId, createdAt])
+}
+
+// ============================================================================
+// Support tickets
+// ============================================================================
+// Anyone files a ticket from the dashboard or by messaging the Timo bot on
+// Lark; an admin may file one on someone's behalf. Every admin gets a pinned
+// Lark card, both sides hear about each change on Lark, and reminders chase
+// whoever owes the next move.
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_ON_USER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketCloseReason {
+  USER_CONFIRMED
+  AUTO_CONFIRMED
+  WITHDRAWN
+  DUPLICATE
+  NO_RESPONSE
+  ADMIN
+}
+
+enum TicketCategory {
+  TIMO_APP
+  TIME_ATTENDANCE
+  LEAVE_PAYROLL
+  ACCESS
+  OTHER
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum TicketSource {
+  DASHBOARD
+  LARK
+  ADMIN
+}
+
+enum TicketVia {
+  DASHBOARD
+  LARK
+  SYSTEM
+}
+
+enum TicketEventKind {
+  CREATED
+  COMMENT
+  INTERNAL_NOTE
+  STATUS
+  ASSIGNED
+  PRIORITY
+}
+
+model Ticket {
+  id                   String             @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// Human number, #1, #2 … per workspace.
+  number               Int
+  subject              String
+  description          String
+  category             TicketCategory     @default(OTHER)
+  priority             TicketPriority     @default(NORMAL)
+  status               TicketStatus       @default(OPEN)
+  closeReason          TicketCloseReason?
+  source               TicketSource
+  requesterId          String
+  requester            User               @relation("TicketRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  createdById          String
+  createdBy            User               @relation("TicketCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  assigneeId           String?
+  assignee             User?              @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  duplicateOfId        String?
+  duplicateOf          Ticket?            @relation("TicketDuplicate", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates           Ticket[]           @relation("TicketDuplicate")
+  /// Client-sent key so a double click files one ticket, not two.
+  idempotencyKey       String?
+  statusChangedAt      DateTime           @default(now())
+  firstAdminResponseAt DateTime?
+  lastAdminActivityAt  DateTime?
+  lastUserActivityAt   DateTime           @default(now())
+  resolvedAt           DateTime?
+  closedAt             DateTime?
+  adminReminderCount   Int                @default(0)
+  lastAdminReminderAt  DateTime?
+  userReminderCount    Int                @default(0)
+  lastUserReminderAt   DateTime?
+  /// The requester could not be messaged on Lark (no identity, or outside the bot's availability).
+  requesterUnreachable Boolean            @default(false)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  events       TicketEvent[]
+  attachments  TicketAttachment[]
+  larkCards    TicketLarkCard[]
+  larkMessages TicketLarkMessage[]
+  outbox       TicketOutboxEvent[]
+  drafts       TicketDraft[]
+
+  @@unique([workspaceId, number])
+  @@unique([createdById, idempotencyKey])
+  @@index([workspaceId, status])
+  @@index([requesterId, createdAt])
+  @@index([assigneeId, status])
+}
+
+model TicketEvent {
+  id         String          @id @default(cuid())
+  ticketId   String
+  ticket     Ticket          @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  kind       TicketEventKind
+  actorId    String?
+  actor      User?           @relation("TicketEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  body       String?
+  fromStatus TicketStatus?
+  toStatus   TicketStatus?
+  via        TicketVia
+  meta       Json?
+  createdAt  DateTime        @default(now())
+
+  attachments TicketAttachment[]
+
+  @@index([ticketId, createdAt])
+}
+
+/// An image or file someone attached. The bytes live here (≤5 MB each) so a
+/// ticket never depends on the screenshot drive. Uploaded first, then bound
+/// to a ticket or a comment; an unbound upload is pruned after a day.
+model TicketAttachment {
+  id         String       @id @default(cuid())
+  ticketId   String?
+  ticket     Ticket?      @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  eventId    String?
+  event      TicketEvent? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  draftId    String?
+  draft      TicketDraft? @relation(fields: [draftId], references: [id], onDelete: SetNull)
+  uploaderId String
+  uploader   User         @relation("TicketAttachmentUploader", fields: [uploaderId], references: [id], onDelete: Cascade)
+  fileName   String
+  mimeType   String
+  sizeBytes  Int
+  data       Bytes
+  createdAt  DateTime     @default(now())
+
+  @@index([ticketId])
+  @@index([uploaderId, createdAt])
+  @@index([draftId])
+}
+
+enum TicketLarkCardStatus {
+  PENDING
+  SENT
+  SEND_FAILED
+  EXPIRED
+  RETIRED
+}
+
+/// One admin's card for one ticket: the Lark message, and whether it is pinned.
+model TicketLarkCard {
+  id              String               @id @default(cuid())
+  ticketId        String
+  ticket          Ticket               @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  recipientUserId String
+  recipientOpenId String
+  messageId       String?
+  status          TicketLarkCardStatus @default(PENDING)
+  pinned          Boolean              @default(false)
+  attempts        Int                  @default(0)
+  lastError       String?
+  sentAt          DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@unique([ticketId, recipientOpenId])
+}
+
+/// Every Lark message Timo sent about a ticket, so a quote-reply to it lands on the right ticket.
+model TicketLarkMessage {
+  id              String   @id @default(cuid())
+  ticketId        String
+  ticket          Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  messageId       String   @unique
+  recipientOpenId String
+  toAdmin         Boolean  @default(false)
+  createdAt       DateTime @default(now())
+
+  @@index([ticketId])
+}
+
+enum TicketOutboxKind {
+  CREATED
+  COMMENT
+  ASK_USER
+  USER_REPLY
+  STATUS
+  ASSIGNED
+  RESOLVED
+  REOPENED
+  CLOSED
+  ADMIN_REMINDER
+  USER_REMINDER
+  REFRESH
+}
+
+enum TicketOutboxStatus {
+  PENDING
+  PROCESSING
+  DONE
+  FAILED
+}
+
+model TicketOutboxEvent {
+  id          String             @id @default(cuid())
+  ticketId    String
+  ticket      Ticket             @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  kind        TicketOutboxKind
+  /// The TicketEvent this notice is about (a comment's text, a status note).
+  eventId     String?
+  status      TicketOutboxStatus @default(PENDING)
+  attempts    Int                @default(0)
+  nextRunAt   DateTime           @default(now())
+  lockedAt    DateTime?
+  lockedBy    String?
+  lastError   String?
+  processedAt DateTime?
+  createdAt   DateTime           @default(now())
+
+  @@index([status, nextRunAt])
+  @@index([ticketId])
+}
+
+enum TicketDraftStatus {
+  OPEN
+  USED
+  CANCELLED
+}
+
+/// A ticket being put together in a Lark DM: the text and images so far, and
+/// the confirm card the bot sent. Becomes a Ticket on [Open ticket].
+model TicketDraft {
+  id                String            @id @default(cuid())
+  workspaceId       String
+  workspace         Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId            String
+  user              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  text              String            @default("")
+  status            TicketDraftStatus @default(OPEN)
+  offerMessageId    String?
+  /// What Timo's AI made of `text` (subject, category, an open ticket it is
+  /// probably about, one question that would help). `aiTextHash` says which
+  /// text it read, so an unchanged draft is not read twice. All advisory: the
+  /// person sees them on the card and can change them.
+  aiSubject         String?
+  aiCategory        TicketCategory?
+  aiRelatedTicketId String?
+  aiQuestion        String?
+  aiTextHash        String?
+  ticketId          String?
+  ticket            Ticket?           @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  attachments TicketAttachment[]
+
+  @@index([userId, status])
+}
+
+/// One daily digest per workspace per day, claimed before it is sent.
+model TicketDigest {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  day         String
+  createdAt   DateTime  @default(now())
+
+  @@unique([workspaceId, day])
+}
+
+/// A Lark message the ticket intake already handled, claimed by insert so a redelivery is ignored.
+model TicketInboundMessage {
+  messageId String   @id
+  createdAt DateTime @default(now())
+}
+
+/// A Lark DM conversation between one person and Timo's support agent. A new
+/// one starts after a quiet spell, so an old chat never colours a new problem.
+/// `messages` is the Claude conversation as sent (thinking blocks dropped,
+/// images kept as attachment ids), so the next turn can carry on from it.
+model SupportChat {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages      Json      @default("[]")
+  turns         Int       @default(0)
+  lastMessageAt DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId, lastMessageAt])
 }

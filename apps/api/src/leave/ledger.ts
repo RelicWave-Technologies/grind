@@ -173,6 +173,63 @@ export function accrualsDue(input: {
   return out;
 }
 
+/** A credit already in the ledger, as `openMonthCorrections` needs it. */
+export interface WrittenCredit {
+  id: string;
+  sourceKey: string;
+  days: number;
+  effectiveOn: string; // YYYY-MM-DD
+}
+
+/**
+ * What to change so this month's credits say what the settings say *now*.
+ *
+ * Writing a credit once and never again is what keeps a retry from paying
+ * twice — but it also froze the first answer. A person's rate raised on the
+ * 2nd kept the month's credit at the old rate; a joining date moved past the
+ * month, a deactivation or a birthday corrected left a credit nobody was owed.
+ *
+ * Only the month still running is rewritten. A month that has closed has been
+ * reported and paid on; changing it silently would move a number people have
+ * already acted on, so a correction there stays an admin adjustment.
+ *
+ *   - a credit dated after this month was never earned yet → removed,
+ *   - a credit in this month that is no longer due → removed,
+ *   - a credit in this month whose days or date moved → rewritten,
+ *   - a credit whose grant now falls in a closed month (a birthday moved back
+ *     to March) is left where it is: the year's grant was owed either way.
+ *
+ * `due` must be derived up to today, not up to whatever date a caller is
+ * reading the balance at, or a read of last month would delete this one's.
+ */
+export function openMonthCorrections(input: {
+  written: WrittenCredit[];
+  due: AccrualDue[];
+  openMonth: string; // YYYY-MM
+}): { update: Array<{ id: string; days: number; effectiveOn: string }>; remove: string[] } {
+  const dueByKey = new Map(input.due.map((d) => [d.sourceKey, d]));
+  const update: Array<{ id: string; days: number; effectiveOn: string }> = [];
+  const remove: string[] = [];
+  for (const w of input.written) {
+    const month = monthOf(w.effectiveOn);
+    if (month < input.openMonth) continue;
+    if (month > input.openMonth) {
+      remove.push(w.id);
+      continue;
+    }
+    const due = dueByKey.get(w.sourceKey);
+    if (!due) {
+      remove.push(w.id);
+      continue;
+    }
+    if (monthOf(due.effectiveOn) !== input.openMonth) continue;
+    if (due.days !== w.days || due.effectiveOn !== w.effectiveOn) {
+      update.push({ id: w.id, days: due.days, effectiveOn: due.effectiveOn });
+    }
+  }
+  return { update, remove };
+}
+
 /** The idempotency key that makes a retried accrual a no-op. */
 export function accrualSourceKey(userId: string, month: string): string {
   return `accrual:${userId}:${month}`;

@@ -1,6 +1,7 @@
 import { keepPreviousData, queryOptions, type FetchQueryOptions, type QueryClient } from '@tanstack/react-query';
 import type { TeamReportsSummaryResponse } from '@grind/types/reports';
 import { api } from './api';
+import type { Unit } from './types';
 
 /**
  * Query options for every page's first-paint data — the ONE place a query's
@@ -216,6 +217,15 @@ export function adminTeamsQuery<T = unknown>() {
   return queryOptions({ queryKey: ['admin', 'teams'], queryFn: () => api<T>('/v1/admin/teams'), ...REFERENCE });
 }
 
+/** The workspace's units (employers: EMIAC, MACOBS). Any signed-in user. */
+export function adminUnitsQuery() {
+  return queryOptions({
+    queryKey: ['admin', 'units'],
+    queryFn: () => api<{ units: Unit[] }>('/v1/admin/units'),
+    ...REFERENCE,
+  });
+}
+
 export function adminShiftsQuery<T = unknown>() {
   return queryOptions({ queryKey: ['admin', 'shifts'], queryFn: () => api<T>('/v1/admin/shifts'), ...REFERENCE });
 }
@@ -248,6 +258,13 @@ export function workspacePolicyQuery<T = unknown>() {
   return queryOptions({ queryKey: ['workspace-policy'], queryFn: () => api<T>('/v1/admin/workspace-policy') });
 }
 
+export function accessRequestRecipientsQuery<T = unknown>() {
+  return queryOptions({
+    queryKey: ['admin', 'access-request-recipients'],
+    queryFn: () => api<T>('/v1/admin/access-requests/recipients'),
+  });
+}
+
 export function teamWorkspacePolicyQuery<T = unknown>() {
   return queryOptions({ queryKey: ['admin', 'workspace-policy'], queryFn: () => api<T>('/v1/admin/workspace-policy') });
 }
@@ -267,4 +284,28 @@ export const TEAM_SETTINGS_QUERY_KEY = ['admin', 'team-member-settings'] as cons
 
 export function teamMemberSettingsQuery<T = unknown>() {
   return queryOptions({ queryKey: TEAM_SETTINGS_QUERY_KEY, queryFn: () => api<T>('/v1/admin/team-member-settings') });
+}
+
+// ── Support tickets ─────────────────────────────────────────────────────────
+
+export const ticketQueryKeys = {
+  all: ['tickets'] as const,
+  list: (scope: 'mine' | 'all') => ['tickets', 'list', scope] as const,
+  detail: (id: string) => ['tickets', 'detail', id] as const,
+};
+
+export function ticketListQuery<T = unknown>(scope: 'mine' | 'all') {
+  return queryOptions({ queryKey: ticketQueryKeys.list(scope), queryFn: () => api<T>(`/v1/tickets?${qs({ scope })}`) });
+}
+
+export function ticketDetailQuery<T = unknown>(id: string) {
+  return queryOptions({ queryKey: ticketQueryKeys.detail(id), queryFn: () => api<T>(`/v1/tickets/${id}`) });
+}
+
+export function ticketAssigneesQuery<T = unknown>() {
+  return queryOptions({ queryKey: ['tickets', 'assignees'], queryFn: () => api<T>('/v1/tickets/assignees'), ...REFERENCE });
+}
+
+export function ticketRecipientsQuery<T = unknown>() {
+  return queryOptions({ queryKey: ['tickets', 'recipients'], queryFn: () => api<T>('/v1/tickets/recipients') });
 }

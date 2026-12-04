@@ -19,8 +19,11 @@ import { insightsRouter } from './routes/insights';
 import { reportsRouter } from './routes/reports';
 import { profileRouter } from './routes/profile';
 import { timeRequestsRouter } from './routes/timeRequests';
+import { timeRemovalsRouter } from './routes/timeRemovals';
 import { screenshotsRouter } from './routes/screenshots';
 import { adminRouter } from './routes/admin';
+import { accessRecipientsRouter } from './routes/accessRecipients';
+import { ticketsRouter } from './routes/tickets';
 import { mcpRouter } from './routes/mcp';
 import { workspaceRouter } from './routes/workspace';
 import { workspacePolicyRouter } from './routes/workspacePolicy';
@@ -30,7 +33,12 @@ import { downloadsRouter } from './routes/downloads';
 import { devRouter } from './routes/dev';
 import { errorHandler } from './middleware/errorHandler';
 
-export function buildApp() {
+/**
+ * `requestLogs: false` silences per-request lines while keeping errors: the
+ * support agent's private copy reads several routes per answer, and those
+ * reads are already recorded with the answer.
+ */
+export function buildApp(opts: { requestLogs?: boolean } = {}) {
   const app = express();
   // nginx on the host terminates every request and appends the client to
   // X-Forwarded-For. Trust only the hops in front of us — loopback, plus the
@@ -75,8 +83,10 @@ export function buildApp() {
   app.use(
     pinoHttp({
       logger,
-      customLogLevel: (req, res, err) =>
-        requestLogLevel(req.method, (req as express.Request).originalUrl ?? req.url, res.statusCode, err),
+      customLogLevel: (req, res, err) => {
+        if (opts.requestLogs === false && !err && res.statusCode < 500) return 'silent';
+        return requestLogLevel(req.method, (req as express.Request).originalUrl ?? req.url, res.statusCode, err);
+      },
       redact: {
         // Cookies carry the dashboard session (grind_at / grind_rt), and
         // Set-Cookie hands out a fresh 90-day refresh token: anyone reading
@@ -141,6 +151,7 @@ export function buildApp() {
   app.use('/v1/reports', reportsRouter);
   app.use('/v1/profile', profileRouter);
   app.use('/v1/time-requests', timeRequestsRouter);
+  app.use('/v1/time-removals', timeRemovalsRouter);
   app.use('/v1/screenshots', screenshotsRouter);
   app.use('/v1/downloads', downloadsRouter);
   app.use('/v1/mcp', mcpRouter);
@@ -151,9 +162,11 @@ export function buildApp() {
   app.use('/v1/admin/workspace-policy', workspacePolicyRouter);
   app.use('/v1/admin/leave', adminLeaveRouter);
   app.use('/v1/admin/overview', overviewRouter);
+  app.use('/v1/admin/access-requests', accessRecipientsRouter);
   app.use('/v1/admin', adminRouter);
   app.use('/v1/workspace', workspaceRouter);
   app.use('/v1/leave', leaveRouter);
+  app.use('/v1/tickets', ticketsRouter);
   // Developer-only tools (DEVELOPER_EMAILS); 404 for everyone else.
   app.use('/v1/dev', devRouter);
 

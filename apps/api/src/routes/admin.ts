@@ -3,14 +3,14 @@ import { prisma, type Prisma } from '@grind/db';
 import { requireAccessToken } from '../middleware/auth';
 import { readMemoScope } from '../lib/readMemo';
 import { PERSON_FACETS_SELECT, personFacets } from '../lib/personFacets';
-import { attachScope, requireAdmin, requireAnyCapability, requireCapability, requireManagerOrAbove } from '../middleware/scope';
+import { attachScope, requireAdmin, requireAnyCapability, requireCapability } from '../middleware/scope';
 import { decideByUser } from '../lark/decideByUser';
 import { triageRequest, type TriageResult } from '../ai/triage';
 import { explainFlag } from '../ai/explainFlag';
 import { deleteMember, planMemberDeletion } from '../admin/deleteMember';
 import { logger } from '../logger';
 import { resolveReportRange } from '../reports/member';
-import { timesheetCalendarInputs } from '../leave';
+import { ensureAccruals, timesheetCalendarInputs } from '../leave';
 import { loadAttendanceRuleContext } from '../attendance/ruleContext';
 import { loadOverrideLookup } from '../reports/attendanceOverrides';
 import {
@@ -37,6 +37,7 @@ import {
 import { agentPresence, type AgentPresence } from '../agentPresence';
 import { classifySyncHealth, SYNC_HEALTH_SELECT, type SyncHealthDto } from '../agent/syncHealth';
 import {
+  hasPermission,
   CreateApiTokenRequest,
   API_TOKEN_SCOPES,
   ATTENDANCE_RULE_LABEL,
@@ -75,6 +76,7 @@ import {
   replaceTeamManagers,
   type OrgMutationResult,
 } from '../org/teamManagers';
+import { settleAccessRequestFromDashboard } from '../access/requests';
 
 /**
  * Mounted under `/v1/admin`. Every route requires a valid access token and
@@ -119,11 +121,14 @@ interface UserListEntry {
   email: string;
   name: string;
   avatarUrl: string | null;
-  role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+  role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
   activityRoleTitle: 'DEVELOPER' | 'DESIGNER' | 'SALES' | 'OTHER';
   teamId: string | null;
   /** The team's name, so any viewer can show and filter by it (not only admins with the team list). */
   teamName: string | null;
+  /** The employer this person works for (EMIAC, MACOBS), when set. */
+  unitId: string | null;
+  unitName: string | null;
   managerId: string | null;
   managesTeamId: string | null;
   managesTeamName: string | null;
@@ -154,6 +159,11 @@ interface UserListEntry {
    * and admins only; null for a member's own row and for deactivated people.
    */
   sync: SyncHealthDto | null;
+  /**
+   * May the caller change this person's time, approvals and flags? Their own
+   * scope's people — not everyone HR's People list shows her.
+   */
+  canEdit: boolean;
 }
 
 /**
@@ -168,19 +178,26 @@ interface UserListEntry {
 adminRouter.get('/users', async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
+    const managesPeople = hasPermission(req.scope.capabilities, 'people.manage');
     const includeDeactivated =
-      req.scope.isAdmin && req.query.includeDeactivated === 'true';
-    const exposeAgentHealth = req.scope.isAdmin;
+      managesPeople && req.query.includeDeactivated === 'true';
+    const exposeAgentHealth = managesPeople;
     // Sync health is operational, not personal: whoever can see the person's
     // reports (a manager's team, an admin's workspace) sees whether their time
-    // is arriving. The row set is already scoped above.
+    // is arriving — per row below, since a People list can reach further.
     const exposeSyncHealth = req.scope.scope !== 'self';
     // ?status=pending → the admin "Needs setup" view (Lark-provisioned users
     // awaiting a team/role + activation).
-    const pendingOnly = req.scope.isAdmin && req.query.status === 'pending';
+    const pendingOnly = managesPeople && req.query.status === 'pending';
 
+    // Whoever runs People (an admin, HR) lists the whole workspace — HR's
+    // reports scope is only self or her team, but People is hers everywhere.
     const where = {
-      ...(includeDeactivated ? { workspaceId: req.scope.workspaceId } : { id: { in: req.scope.userIds } }),
+      ...(includeDeactivated
+        ? { workspaceId: req.scope.workspaceId }
+        : managesPeople
+          ? { workspaceId: req.scope.workspaceId, deactivatedAt: null }
+          : { id: { in: req.scope.userIds } }),
       ...(pendingOnly ? { provisioningStatus: 'PENDING' as const } : {}),
     };
 
@@ -196,6 +213,8 @@ adminRouter.get('/users', async (req, res, next) => {
         activityRoleTitle: true,
         teamId: true,
         team: { select: { name: true } },
+        unitId: true,
+        unit: { select: { name: true } },
         managerId: true,
         managedTeamAssignment: { select: { teamId: true, team: { select: { name: true } } } },
         shiftId: true,
@@ -224,6 +243,8 @@ adminRouter.get('/users', async (req, res, next) => {
       orderBy: [{ deactivatedAt: 'asc' }, { role: 'asc' }, { name: 'asc' }],
     });
     const presenceCheckedAt = new Date();
+    const editable = new Set(req.scope.editUserIds);
+    const readable = new Set(req.scope.userIds);
     const out: UserListEntry[] = users.map((u) => ({
       id: u.id,
       email: u.email,
@@ -233,6 +254,8 @@ adminRouter.get('/users', async (req, res, next) => {
       activityRoleTitle: u.activityRoleTitle,
       teamId: u.teamId,
       teamName: u.team?.name ?? null,
+      unitId: u.unitId,
+      unitName: u.unit?.name ?? null,
       managerId: u.managerId,
       managesTeamId: u.managedTeamAssignment?.teamId ?? null,
       managesTeamName: u.managedTeamAssignment?.team.name ?? null,
@@ -270,7 +293,10 @@ adminRouter.get('/users', async (req, res, next) => {
           ? u.agentLaunchAtLoginUpdatedAt.toISOString()
           : null,
       ...(exposeAgentHealth ? { idleWarningSeconds: u.idleWarningSeconds } : {}),
-      sync: exposeSyncHealth && u.deactivatedAt === null ? classifySyncHealth(u, presenceCheckedAt) : null,
+      // Only for people whose reports the caller reads: HR's People list
+      // reaches further than her reports, and sync health is about their time.
+      sync: exposeSyncHealth && u.deactivatedAt === null && readable.has(u.id) ? classifySyncHealth(u, presenceCheckedAt) : null,
+      canEdit: editable.has(u.id),
     }));
     res.json({ users: out, scope: req.scope.scope });
   } catch (err) {
@@ -358,7 +384,7 @@ type TeamSettingsUserRow = {
   email: string;
   name: string;
   avatarUrl: string | null;
-  role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+  role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
   teamId: string | null;
   managerId: string | null;
   shiftId: string | null;
@@ -368,6 +394,8 @@ type TeamSettingsUserRow = {
   idleThresholdMin: number | null;
   idleWarningSeconds: number | null;
   attendanceRuleMode: 'STANDARD' | 'REMOTE' | 'EXEMPT';
+  leaveAccrualDaysOverride: number | null;
+  unit: { id: string; name: string } | null;
   createdAt: Date;
   team: {
     id: string;
@@ -378,6 +406,12 @@ type TeamSettingsUserRow = {
 
 /** Effective capture defaults for a workspace (per-member NULLs fall back here). */
 type PolicyDefaults = { screenshotIntervalMin: number; idleThresholdMin: number };
+
+/** The leave policy's monthly paid-leave rate — what a person without their own rate earns. */
+async function loadPolicyAccrualDays(workspaceId: string): Promise<number> {
+  const policy = await prisma.leavePolicy.findUnique({ where: { workspaceId }, select: { monthlyAccrualDays: true } });
+  return policy?.monthlyAccrualDays ?? 1;
+}
 
 async function loadPolicyDefaults(workspaceId: string): Promise<PolicyDefaults> {
   const policy = await prisma.workspacePolicy.findUnique({
@@ -398,6 +432,7 @@ function serializeTeamSettingsMember(
   manager: { id: string; name: string; email: string; avatarUrl: string | null } | null,
   defaults: PolicyDefaults,
   exposeIdleWarning: boolean,
+  policyAccrualDays: number,
 ): TeamMemberSettingsDto {
   return {
     id: user.id,
@@ -414,6 +449,9 @@ function serializeTeamSettingsMember(
     idleThresholdMin: user.idleThresholdMin ?? defaults.idleThresholdMin,
     idleWarningSeconds: exposeIdleWarning ? user.idleWarningSeconds : null,
     attendanceRuleMode: user.attendanceRuleMode,
+    unit: user.unit,
+    leaveAccrualDays: user.leaveAccrualDaysOverride,
+    effectiveLeaveAccrualDays: user.leaveAccrualDaysOverride ?? policyAccrualDays,
     createdAt: user.createdAt.toISOString(),
   };
 }
@@ -436,6 +474,8 @@ async function loadTeamSettingsMembers(userIds: string[], exposeIdleWarning = fa
       idleThresholdMin: true,
       idleWarningSeconds: true,
       attendanceRuleMode: true,
+      leaveAccrualDaysOverride: true,
+      unit: { select: { id: true, name: true } },
       createdAt: true,
       workspaceId: true,
       team: {
@@ -455,10 +495,12 @@ async function loadTeamSettingsMembers(userIds: string[], exposeIdleWarning = fa
   // All members share one workspace (scope is workspace-bounded); resolve its
   // policy defaults once so per-member NULL overrides fall back to them.
   const workspaceId = users[0]?.workspaceId;
-  const defaults = workspaceId ? await loadPolicyDefaults(workspaceId) : {
-    screenshotIntervalMin: WORKSPACE_POLICY_DEFAULTS.defaultScreenshotIntervalMin,
-    idleThresholdMin: WORKSPACE_POLICY_DEFAULTS.defaultIdleThresholdMin,
-  };
+  const [defaults, policyAccrualDays] = workspaceId
+    ? await Promise.all([loadPolicyDefaults(workspaceId), loadPolicyAccrualDays(workspaceId)])
+    : [{
+        screenshotIntervalMin: WORKSPACE_POLICY_DEFAULTS.defaultScreenshotIntervalMin,
+        idleThresholdMin: WORKSPACE_POLICY_DEFAULTS.defaultIdleThresholdMin,
+      }, 1];
 
   return users.map((u) =>
     serializeTeamSettingsMember(
@@ -466,30 +508,38 @@ async function loadTeamSettingsMembers(userIds: string[], exposeIdleWarning = fa
       u.team?.managers.find((m) => m.user.id !== u.id)?.user ?? u.team?.managers[0]?.user ?? null,
       defaults,
       exposeIdleWarning,
+      policyAccrualDays,
     ),
   );
 }
 
+/** Whose capture settings the caller may change — HR only her own team's, never the workspace she reads. */
 function scopedTeamSettingIds(req: Request): string[] {
   if (!req.scope || !req.user) return [];
-  return req.scope.userIds;
+  return req.scope.editUserIds;
 }
 
 adminRouter.get('/team-member-settings', requireCapability('team.settings.manage'), async (req, res, next) => {
   try {
     if (!req.scope || !req.user) return res.status(401).json({ error: 'unauthorized' });
-    const [members, shifts] = await Promise.all([
+    const [members, shifts, units] = await Promise.all([
       loadTeamSettingsMembers(scopedTeamSettingIds(req), req.scope.isAdmin),
       prisma.shift.findMany({
         where: { workspaceId: req.scope.workspaceId },
         include: { members: { select: { id: true } } },
         orderBy: { name: 'asc' },
       }),
+      prisma.unit.findMany({
+        where: { workspaceId: req.scope.workspaceId },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
     ]);
     const response: TeamSettingsResponse = {
-      scope: req.scope.scope === 'workspace' ? 'workspace' : 'team',
+      scope: req.scope.isAdmin ? 'workspace' : 'team',
       members,
       shifts: shifts.map(serializeShift),
+      units,
     };
     res.json(response);
   } catch (err) {
@@ -520,6 +570,10 @@ adminRouter.patch('/team-member-settings/:id', requireCapability('team.settings.
     // admin's call, like the leave settings it used to sit beside.
     if (!req.scope.isAdmin && parsed.data.attendanceRuleMode !== undefined) {
       return res.status(403).json({ error: 'admin_required_for_attendance_rule_mode' });
+    }
+    // The employer and the leave rate are payroll facts, so they are an admin's too.
+    if (!req.scope.isAdmin && (parsed.data.unitId !== undefined || parsed.data.leaveAccrualDays !== undefined)) {
+      return res.status(403).json({ error: 'admin_required_for_unit_or_leave_rate' });
     }
 
     const existing = await prisma.user.findUnique({
@@ -578,6 +632,8 @@ adminRouter.patch('/team-member-settings/:id', requireCapability('team.settings.
       idleThresholdMin?: number | null;
       idleWarningSeconds?: number | null;
       attendanceRuleMode?: 'STANDARD' | 'REMOTE' | 'EXEMPT';
+      unitId?: string | null;
+      leaveAccrualDaysOverride?: number | null;
       provisioningStatus?: 'ACTIVE';
     } = {};
     let shiftAssignment:
@@ -601,6 +657,18 @@ adminRouter.patch('/team-member-settings/:id', requireCapability('team.settings.
     }
     if (parsed.data.attendanceRuleMode !== undefined) {
       data.attendanceRuleMode = parsed.data.attendanceRuleMode;
+    }
+    if (parsed.data.unitId !== undefined) {
+      if (parsed.data.unitId !== null) {
+        const unit = await prisma.unit.findUnique({ where: { id: parsed.data.unitId }, select: { workspaceId: true } });
+        if (!unit || unit.workspaceId !== req.scope.workspaceId) {
+          return res.status(400).json({ error: 'unit_out_of_workspace' });
+        }
+      }
+      data.unitId = parsed.data.unitId;
+    }
+    if (parsed.data.leaveAccrualDays !== undefined) {
+      data.leaveAccrualDaysOverride = parsed.data.leaveAccrualDays;
     }
     if ('shiftId' in parsed.data) {
       const raw = parsed.data.shiftId;
@@ -669,6 +737,9 @@ adminRouter.patch('/team-member-settings/:id', requireCapability('team.settings.
           });
         }
         await tx.user.update({ where: { id }, data });
+        if (data.provisioningStatus === 'ACTIVE') {
+          await settleAccessRequestFromDashboard(tx, { userId: id, decision: 'APPROVED', decidedById: req.user!.sub });
+        }
         if (timingChanged || idleWarningChanged) {
           await tx.monitoringSettingsAudit.create({
             data: {
@@ -687,6 +758,16 @@ adminRouter.patch('/team-member-settings/:id', requireCapability('team.settings.
             },
           });
         }
+      });
+    }
+
+    // A new rate can make months newly due; write them now so the balance
+    // shown next reflects it.
+    if (data.leaveAccrualDaysOverride !== undefined) {
+      await ensureAccruals({
+        workspaceId: req.scope.workspaceId,
+        userId: id,
+        asOf: dateKeyInTimeZone(Date.now(), req.scope.workspaceTimezone),
       });
     }
 
@@ -895,9 +976,11 @@ function adjacencyFor(
  * and stays a short page.
  */
 const DECIDED_PAGE_SIZE = 200;
+/** Who has an approvals queue: managers, admins, and HR for the team she manages. */
+const APPROVAL_DECIDERS = ['approvals.team.decide', 'approvals.workspace.decide'] as const;
 const DECIDED_RANGED_MAX = 5_000;
 
-adminRouter.get('/manual-time-requests', requireManagerOrAbove, async (req, res, next) => {
+adminRouter.get('/manual-time-requests', requireAnyCapability(APPROVAL_DECIDERS), async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
     const hasRange = req.query.from !== undefined || req.query.to !== undefined || req.query.tz !== undefined;
@@ -922,7 +1005,8 @@ adminRouter.get('/manual-time-requests', requireManagerOrAbove, async (req, res,
           ],
         }
       : {};
-    const scoped: Prisma.ManualTimeRequestWhereInput = { userId: { in: req.scope.userIds }, ...inRange };
+    // The queue is what the caller may decide — HR only her own team's requests.
+    const scoped: Prisma.ManualTimeRequestWhereInput = { userId: { in: req.scope.editUserIds }, ...inRange };
 
     const include = {
       user: { select: { id: true, name: true, email: true, ...PERSON_FACETS_SELECT } },
@@ -945,7 +1029,7 @@ adminRouter.get('/manual-time-requests', requireManagerOrAbove, async (req, res,
     const [pendingRowsAll, decidedRows] = await Promise.all([
       wantsPending
         ? prisma.manualTimeRequest.findMany({
-            where: { userId: { in: req.scope.userIds }, status: 'PENDING' },
+            where: { userId: { in: req.scope.editUserIds }, status: 'PENDING' },
             include,
             orderBy: [{ createdAt: 'asc' }],
           })
@@ -1072,7 +1156,7 @@ adminRouter.get('/manual-time-requests', requireManagerOrAbove, async (req, res,
  * userId is in `req.scope.userIds`. We block MEMBERs at the router level so
  * a MEMBER hitting this endpoint never even hits the service.
  */
-adminRouter.post('/manual-time-requests/:id/decide', requireManagerOrAbove, async (req, res, next) => {
+adminRouter.post('/manual-time-requests/:id/decide', requireAnyCapability(APPROVAL_DECIDERS), async (req, res, next) => {
   try {
     if (!req.scope || !req.user) return res.status(401).json({ error: 'unauthorized' });
     const id = req.params.id;
@@ -1087,7 +1171,8 @@ adminRouter.post('/manual-time-requests/:id/decide', requireManagerOrAbove, asyn
       action,
       deciderUserId: req.user.sub,
       deciderRole: req.user.role,
-      scopeUserIds: req.scope.userIds,
+      // Who may decide, not who may read: HR decides only for her own team.
+      scopeUserIds: req.scope.editUserIds,
       reason,
     });
     if (!out) return res.status(404).json({ error: 'not_found' });
@@ -1194,7 +1279,7 @@ async function loadTimesheetData(
   }
   return {
     matrix,
-    users: users.map(({ team, ...u }) => ({ ...u, ...personFacets({ role: u.role, team }) })),
+    users: users.map(({ team, unit, ...u }) => ({ ...u, ...personFacets({ role: u.role, team, unit }) })),
     calendar: calendarInputs,
   };
 }
@@ -1264,7 +1349,13 @@ adminRouter.get('/timesheets.csv', requireAnyCapability(['reports.team.read', 'r
         const cell = matrix.cells[u.id]?.[day] ?? emptyTimesheetCell();
         const verdict = overrideFor(u.id, day)
           ? null
-          : rules.judge(u.id, day, calendar.dayStatusFor(u.id, day), Math.round(cell.totalMs / 60_000));
+          : rules.judge(
+            u.id,
+            day,
+            calendar.dayStatusFor(u.id, day),
+            Math.round(cell.totalMs / 60_000),
+            (other) => Math.round((matrix.cells[u.id]?.[other]?.totalMs ?? 0) / 60_000),
+          );
         if (cell.totalMs === 0 && !verdict) continue;
         const first = cell.firstActivityMs ? fmtTimeForTz(cell.firstActivityMs, matrix.tz) : '';
         const last = cell.lastActivityMs ? fmtTimeForTz(cell.lastActivityMs, matrix.tz) : '';
@@ -1336,7 +1427,7 @@ interface TeamDto {
     name: string;
     email: string;
     avatarUrl: string | null;
-    role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+    role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
     teamId: string | null;
   }>;
   managerIds: string[];
@@ -1356,7 +1447,7 @@ function serializeTeam(t: {
       name: string;
       email: string;
       avatarUrl: string | null;
-      role: 'ADMIN' | 'MANAGER' | 'MEMBER';
+      role: 'ADMIN' | 'MANAGER' | 'MEMBER' | 'HR';
       teamId: string | null;
     };
   }>;
@@ -1453,11 +1544,32 @@ function hasCompletedMemberSetup(input: { teamId: string | null; shiftId: string
  * MANAGER       → their managed team.
  * MEMBER        → 403 (members don't need a team list; their teamId is on /me).
  */
+/**
+ * GET /v1/admin/units — the employers in this workspace (EMIAC, MACOBS), for
+ * the People unit picker and the report downloads' unit choice. Names only,
+ * nothing personal, so anyone signed in may read them.
+ */
+adminRouter.get('/units', async (req, res, next) => {
+  try {
+    if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
+    const units = await prisma.unit.findMany({
+      where: { workspaceId: req.scope.workspaceId },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+    res.json({ units });
+  } catch (err) {
+    next(err);
+  }
+});
+
 adminRouter.get('/teams', requireCapability('teams.read'), async (req, res, next) => {
   try {
     if (!req.scope || !req.user) return res.status(401).json({ error: 'unauthorized' });
     const where: Prisma.TeamWhereInput = { workspaceId: req.scope.workspaceId };
-    if (!req.scope.isAdmin) where.managers = { some: { userId: req.user.sub } };
+    // Whoever runs People (admin, HR — who assigns people to teams) sees every
+    // team; a manager the one they manage.
+    if (!hasPermission(req.scope.capabilities, 'people.manage')) where.managers = { some: { userId: req.user.sub } };
     const teams = await prisma.team.findMany({
       where,
       include: includeTeamForDto(),
@@ -1607,12 +1719,20 @@ adminRouter.delete('/teams/:id', requireAdmin, async (req, res, next) => {
 // PATCH a user (ADMIN-only). role / name / teamId / shiftId.
 // ============================================================================
 
-const VALID_ROLES = ['ADMIN', 'MANAGER', 'MEMBER'] as const;
+const VALID_ROLES = ['ADMIN', 'MANAGER', 'MEMBER', 'HR'] as const;
 type ValidRole = (typeof VALID_ROLES)[number];
 const VALID_ACTIVITY_ROLE_TITLES = ['DEVELOPER', 'DESIGNER', 'SALES', 'OTHER'] as const;
 type ValidActivityRoleTitle = (typeof VALID_ACTIVITY_ROLE_TITLES)[number];
 
-adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
+/**
+ * HR manages people, but never an admin or another HR: those, and handing out
+ * either role, stay with admins.
+ */
+function hrMayNotManage(req: Request, target: { role: string }): boolean {
+  return !req.scope!.isAdmin && (target.role === 'ADMIN' || target.role === 'HR');
+}
+
+adminRouter.patch('/users/:id', requireCapability('people.manage'), async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
     const id = req.params.id;
@@ -1621,6 +1741,7 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
     if (!existing || existing.workspaceId !== req.scope.workspaceId) {
       return res.status(404).json({ error: 'not_found' });
     }
+    if (hrMayNotManage(req, existing)) return res.status(403).json({ error: 'admin_only_target' });
 
     const data: {
       name?: string;
@@ -1632,6 +1753,7 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
       idleWarningSeconds?: number | null;
       provisioningStatus?: 'ACTIVE';
       birthDate?: Date | null;
+      unitId?: string | null;
     } = {};
     let idleWarningAudit:
       | {
@@ -1684,6 +1806,10 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
       if (req.body.role === 'MANAGER') {
         return res.status(400).json({ error: 'manager_role_is_derived' });
       }
+      // HR can make someone a member; admin and HR are an admin's to give.
+      if (!req.scope.isAdmin && req.body.role !== 'MEMBER') {
+        return res.status(403).json({ error: 'role_not_allowed' });
+      }
       data.role = req.body.role as ValidRole;
     }
 
@@ -1705,6 +1831,23 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
       }
     }
 
+    // unitId: a Unit of this workspace, or null to clear. Says which employer
+    // the person works for; reports filter and download by it.
+    if ('unitId' in (req.body ?? {})) {
+      const raw = req.body.unitId;
+      if (raw === null || raw === '') {
+        data.unitId = null;
+      } else if (typeof raw === 'string') {
+        const unit = await prisma.unit.findUnique({ where: { id: raw }, select: { workspaceId: true } });
+        if (!unit || unit.workspaceId !== req.scope.workspaceId) {
+          return res.status(400).json({ error: 'unit_out_of_workspace' });
+        }
+        data.unitId = raw;
+      } else {
+        return res.status(400).json({ error: 'invalid_unitId' });
+      }
+    }
+
     if ('managerId' in (req.body ?? {})) {
       const raw = req.body.managerId;
       if (raw === null || raw === '') {
@@ -1715,6 +1858,8 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
     }
 
     if ('idleWarningSeconds' in (req.body ?? {})) {
+      // A monitoring setting, like the countdown on Team settings: an admin's.
+      if (!req.scope.isAdmin) return res.status(403).json({ error: 'admin_required_for_idle_warning' });
       const raw = req.body.idleWarningSeconds;
       const parsedWarning = raw === null ? { success: true as const, data: null } : IdleWarningSecondsSchema.safeParse(raw);
       if (!parsedWarning.success) {
@@ -1832,6 +1977,9 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
           data,
         });
       }
+      if (data.provisioningStatus === 'ACTIVE') {
+        await settleAccessRequestFromDashboard(tx, { userId: id, decision: 'APPROVED', decidedById: req.user!.sub });
+      }
       if (idleWarningAudit) {
         await tx.monitoringSettingsAudit.create({
           data: {
@@ -1870,6 +2018,7 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
           role: true,
           activityRoleTitle: true,
           teamId: true,
+          unitId: true,
           managerId: true,
           shiftId: true,
           idleWarningSeconds: true,
@@ -1879,6 +2028,15 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
         },
       });
     });
+    // A corrected birthday moves (or removes) this year's grant if it is in
+    // the month still running; write that now rather than at the next sweep.
+    if (data.birthDate !== undefined) {
+      await ensureAccruals({
+        workspaceId: req.scope.workspaceId,
+        userId: id,
+        asOf: dateKeyInTimeZone(Date.now(), req.scope.workspaceTimezone),
+      });
+    }
     res.json({
       ...updated,
       deactivatedAt: updated.deactivatedAt ? updated.deactivatedAt.toISOString() : null,
@@ -1902,7 +2060,7 @@ adminRouter.patch('/users/:id', requireAdmin, async (req, res, next) => {
  * Returns 409 on a duplicate email (the email is workspace-global per
  * the schema's @unique constraint on User.email).
  */
-adminRouter.post('/users', requireAdmin, async (req, res, next) => {
+adminRouter.post('/users', requireCapability('people.manage'), async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
 
@@ -1922,6 +2080,9 @@ adminRouter.post('/users', requireAdmin, async (req, res, next) => {
     }
     if (roleRaw === 'MANAGER') {
       return res.status(400).json({ error: 'manager_role_is_derived' });
+    }
+    if (!req.scope.isAdmin && roleRaw !== 'MEMBER') {
+      return res.status(403).json({ error: 'role_not_allowed' });
     }
     if (!(VALID_ACTIVITY_ROLE_TITLES as readonly string[]).includes(activityRoleRaw)) {
       return res.status(400).json({ error: 'invalid_activity_role_title' });
@@ -1968,7 +2129,7 @@ adminRouter.post('/users', requireAdmin, async (req, res, next) => {
  * default) — that is the window, and it cannot be closed without a database
  * read on every authenticated request.
  */
-adminRouter.post('/users/:id/deactivate', requireAdmin, async (req, res, next) => {
+adminRouter.post('/users/:id/deactivate', requireCapability('people.manage'), async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
     const id = req.params.id;
@@ -1977,6 +2138,7 @@ adminRouter.post('/users/:id/deactivate', requireAdmin, async (req, res, next) =
     if (!existing || existing.workspaceId !== req.scope.workspaceId) {
       return res.status(404).json({ error: 'not_found' });
     }
+    if (hrMayNotManage(req, existing)) return res.status(403).json({ error: 'admin_only_target' });
     if (existing.deactivatedAt) {
       return res.status(409).json({ error: 'already_deactivated' });
     }
@@ -1997,17 +2159,20 @@ adminRouter.post('/users/:id/deactivate', requireAdmin, async (req, res, next) =
       });
       if (admins <= 1) return res.status(400).json({ error: 'last_admin_protected' });
     }
-    const [updated, revoked] = await prisma.$transaction([
-      prisma.user.update({
+    const [updated, revoked] = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
         where: { id },
         data: { deactivatedAt: new Date() },
         select: { id: true, deactivatedAt: true },
-      }),
-      prisma.refreshToken.updateMany({
+      });
+      const tokens = await tx.refreshToken.updateMany({
         where: { userId: id, revokedAt: null },
         data: { revokedAt: new Date() },
-      }),
-    ]);
+      });
+      // Turning away someone who was still waiting closes their Lark cards.
+      await settleAccessRequestFromDashboard(tx, { userId: id, decision: 'REJECTED', decidedById: req.user!.sub });
+      return [user, tokens] as const;
+    });
     res.json({
       id: updated.id,
       deactivatedAt: updated.deactivatedAt!.toISOString(),
@@ -2112,7 +2277,7 @@ adminRouter.delete('/users/:id', requireAdmin, async (req, res, next) => {
  * user is a no-op + 200. Reactivation does NOT reset the password —
  * the user resumes with whatever creds they had before deactivation.
  */
-adminRouter.post('/users/:id/reactivate', requireAdmin, async (req, res, next) => {
+adminRouter.post('/users/:id/reactivate', requireCapability('people.manage'), async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
     const id = req.params.id;
@@ -2121,6 +2286,7 @@ adminRouter.post('/users/:id/reactivate', requireAdmin, async (req, res, next) =
     if (!existing || existing.workspaceId !== req.scope.workspaceId) {
       return res.status(404).json({ error: 'not_found' });
     }
+    if (hrMayNotManage(req, existing)) return res.status(403).json({ error: 'admin_only_target' });
     if (!existing.deactivatedAt) {
       return res.json({ id: existing.id, deactivatedAt: null });
     }
@@ -2142,26 +2308,31 @@ adminRouter.post('/users/:id/reactivate', requireAdmin, async (req, res, next) =
  * The admin assigns team/manager/role via PATCH /users/:id first if desired;
  * this is the explicit "let them in" gate. Idempotent on an already-ACTIVE user.
  */
-adminRouter.post('/users/:id/activate', requireAdmin, async (req, res, next) => {
+adminRouter.post('/users/:id/activate', requireCapability('people.manage'), async (req, res, next) => {
   try {
     if (!req.scope) return res.status(401).json({ error: 'unauthorized' });
     const id = req.params.id;
     if (!id) return res.status(400).json({ error: 'missing_id' });
     const existing = await prisma.user.findUnique({
       where: { id },
-      select: { id: true, workspaceId: true, provisioningStatus: true, deactivatedAt: true },
+      select: { id: true, workspaceId: true, provisioningStatus: true, deactivatedAt: true, role: true },
     });
     if (!existing || existing.workspaceId !== req.scope.workspaceId) {
       return res.status(404).json({ error: 'not_found' });
     }
+    if (hrMayNotManage(req, existing)) return res.status(403).json({ error: 'admin_only_target' });
     if (existing.deactivatedAt) return res.status(409).json({ error: 'deactivated' });
     if (existing.provisioningStatus === 'ACTIVE') {
       return res.json({ id: existing.id, provisioningStatus: 'ACTIVE' });
     }
-    const updated = await prisma.user.update({
-      where: { id },
-      data: { provisioningStatus: 'ACTIVE' },
-      select: { id: true, provisioningStatus: true },
+    const updated = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id },
+        data: { provisioningStatus: 'ACTIVE' },
+        select: { id: true, provisioningStatus: true },
+      });
+      await settleAccessRequestFromDashboard(tx, { userId: id, decision: 'APPROVED', decidedById: req.user!.sub });
+      return user;
     });
     res.json({ id: updated.id, provisioningStatus: updated.provisioningStatus });
   } catch (err) {
@@ -2211,7 +2382,8 @@ adminRouter.get('/flags', requireAnyCapability(['flags.team.review', 'flags.work
     const validTypes = ['IMPOSSIBLE_RATE', 'METRONOMIC', 'LINEAR_MOUSE', 'SINGLE_CHANNEL', 'JIGGLER'] as const;
     const status = typeof req.query.status === 'string' ? req.query.status.toUpperCase() : 'OPEN';
     const where: { userId: { in: string[] }; status?: (typeof validStatuses)[number]; type?: (typeof validTypes)[number] } = {
-      userId: { in: req.scope.userIds },
+      // A review queue: what the caller may resolve (HR: only her own team).
+      userId: { in: req.scope.editUserIds },
     };
     if (status !== 'ALL') {
       if (!(validStatuses as readonly string[]).includes(status)) return res.status(400).json({ error: 'invalid_status' });
@@ -2280,7 +2452,7 @@ adminRouter.get('/flags/groups', requireAnyCapability(['flags.team.review', 'fla
     if (status !== 'OPEN' && status !== 'RESOLVED') return res.status(400).json({ error: 'invalid_status' });
     const tz = req.scope.workspaceTimezone;
     const rows = await prisma.activityFlag.findMany({
-      where: { userId: { in: req.scope.userIds }, status },
+      where: { userId: { in: req.scope.editUserIds }, status },
       include: {
         user: { select: { id: true, name: true, email: true, avatarUrl: true, ...PERSON_FACETS_SELECT } },
         resolvedBy: { select: { id: true, name: true } },
@@ -2370,7 +2542,7 @@ adminRouter.post('/flags/resolve-many', requireAnyCapability(['flags.team.review
       where: { id: { in: ids }, status: 'OPEN' },
       include: { user: { select: { workspaceId: true } } },
     });
-    if (flags.some((f) => !req.scope!.userIds.includes(f.userId))) {
+    if (flags.some((f) => !req.scope!.editUserIds.includes(f.userId))) {
       return res.status(403).json({ error: 'forbidden' });
     }
     // A manager is in their own scope; their own flags are an admin's call.
@@ -2448,7 +2620,7 @@ adminRouter.post('/flags/:id/resolve', requireAnyCapability(['flags.team.review'
       include: { user: { select: { workspaceId: true } } },
     });
     if (!existing) return res.status(404).json({ error: 'not_found' });
-    if (!req.scope.userIds.includes(existing.userId)) return res.status(403).json({ error: 'forbidden' });
+    if (!req.scope.editUserIds.includes(existing.userId)) return res.status(403).json({ error: 'forbidden' });
     // A manager is in their own scope; their own flags are an admin's call.
     if (!req.scope.isAdmin && existing.userId === req.user.sub) {
       return res.status(403).json({ error: 'self_review_forbidden' });
