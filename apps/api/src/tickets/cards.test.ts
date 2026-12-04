@@ -22,6 +22,8 @@ function expectNamed(card: Record<string, unknown>) {
   for (const f of fields) expect(typeof f.name === 'string' && f.name.length > 0, JSON.stringify(f).slice(0, 120)).toBe(true);
   const names = fields.map((f) => f.name);
   expect(new Set(names).size).toBe(names.length);
+  // Lark refuses the whole card (error 11310) when an input allows more than 1000 characters.
+  for (const f of fields) if (f.max_length !== undefined) expect(Number(f.max_length), String(f.name)).toBeLessThanOrEqual(1000);
 }
 
 describe('ticket cards: forms Lark accepts', () => {

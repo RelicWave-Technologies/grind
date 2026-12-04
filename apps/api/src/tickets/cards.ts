@@ -143,7 +143,8 @@ export function buildAdminTicketCard(t: AdminTicketCardInput): Record<string, un
           input_type: 'multiline_text',
           rows: 2,
           width: 'fill',
-          max_length: 2000,
+          // Lark refuses the whole card when an input allows more than 1000 characters.
+          max_length: 1000,
         },
         {
           tag: 'column_set',
